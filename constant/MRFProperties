@@ -1,0 +1,33 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v1912                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "constant";
+    object      MRFProperties;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// 800 rpm = 83.776 rad/s ao redor de z. cellZone "mrfZone" criada pelo snappyHexMesh
+// (dois cilindros r = 32 mm, um por impelidor). As paredes dentro da zona
+// (impellers) giram com a zona automaticamente.
+MRF1
+{
+    cellZone            mrfZone;
+    active              yes;
+
+    nonRotatingPatches  ();
+
+    origin              (0 0 0);
+    axis                (0 0 1);
+    omega               83.776;
+}
+
+// ************************************************************************* //

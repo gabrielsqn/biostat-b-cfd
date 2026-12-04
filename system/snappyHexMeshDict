@@ -1,0 +1,161 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v1912                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      snappyHexMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Niveis (celula base 3 mm):  L1 = 1.5 mm   L2 = 0.75 mm   L3 = 0.375 mm
+// Alvo ~350k celulas no setor de 180 graus (conferir no log.snappyHexMesh / checkMesh;
+// ajuste fino: niveis de imp*Core / imp*Jet e de 'baffles').
+
+castellatedMesh true;
+snap            true;
+addLayers       true;
+
+geometry
+{
+    wall.stl      { type triSurfaceMesh; name wall; }
+    baffles.stl   { type triSurfaceMesh; name baffles; }
+    impellers.stl { type triSurfaceMesh; name impellers; }
+    mrfZone.stl   { type triSurfaceMesh; name mrfZone; }
+
+    // regioes volumetricas de refinamento (cilindros coaxiais -> simetricas em y=0)
+    imp1Core { type searchableCylinder; point1 (0 0 0.037); point2 (0 0 0.053); radius 0.031; }
+    imp2Core { type searchableCylinder; point1 (0 0 0.097); point2 (0 0 0.113); radius 0.031; }
+    imp1Jet  { type searchableCylinder; point1 (0 0 0.031); point2 (0 0 0.059); radius 0.056; }
+    imp2Jet  { type searchableCylinder; point1 (0 0 0.091); point2 (0 0 0.119); radius 0.056; }
+}
+
+castellatedMeshControls
+{
+    maxLocalCells        1000000;
+    maxGlobalCells       2000000;
+    minRefinementCells   10;
+    maxLoadUnbalance     0.10;
+    nCellsBetweenLevels  2;
+
+    // sem eMesh (nao ha surfaceFeatureExtract no Allrun): arestas via implicitFeatureSnap
+    features ();
+
+    refinementSurfaces
+    {
+        wall
+        {
+            level (1 1);
+            patchInfo { type wall; inGroups (tankWall); }
+        }
+        baffles
+        {
+            level (2 2);
+            patchInfo { type wall; inGroups (tankWall); }
+        }
+        impellers
+        {
+            level (2 2);
+            patchInfo { type wall; inGroups (impellerWall); }
+        }
+        mrfZone
+        {
+            level (1 1);
+            cellZone        mrfZone;
+            faceZone        mrfZone;
+            cellZoneInside  inside;
+            faceType        internal;
+        }
+    }
+
+    resolveFeatureAngle 30;
+
+    refinementRegions
+    {
+        imp1Core { mode inside; levels ((1E15 2)); }
+        imp2Core { mode inside; levels ((1E15 2)); }
+        imp1Jet  { mode inside; levels ((1E15 1)); }
+        imp2Jet  { mode inside; levels ((1E15 1)); }
+    }
+
+    // ponto no fluido: r = 54 mm, theta ~ 34 graus (longe das chicanas a 45 graus),
+    // z = 75 mm (entre impelidores, fora das zonas MRF), y > 0 (fora do plano de corte)
+    locationInMesh (0.0453 0.0301 0.0757);
+
+    allowFreeStandingZoneFaces true;
+}
+
+snapControls
+{
+    nSmoothPatch          3;
+    tolerance             2.0;
+    nSolveIter            60;
+    nRelaxIter            5;
+    nFeatureSnapIter      10;
+    implicitFeatureSnap   true;
+    explicitFeatureSnap   false;
+    multiRegionFeatureSnap false;
+}
+
+// Camadas leves so na parede do tanque e nas chicanas (nao nos impelidores:
+// pas finas de 2 mm colapsam camadas). y+ alvo 30-100 -> conferir com o FO yPlus.
+addLayersControls
+{
+    relativeSizes           true;
+    layers
+    {
+        "wall.*"    { nSurfaceLayers 2; }
+        "baffles.*" { nSurfaceLayers 2; }
+    }
+    expansionRatio          1.2;
+    finalLayerThickness     0.9;
+    minThickness            0.1;
+    nGrow                   0;
+    featureAngle            130;
+    slipFeatureAngle        30;
+    nRelaxIter              5;
+    nSmoothSurfaceNormals   1;
+    nSmoothNormals          3;
+    nSmoothThickness        10;
+    maxFaceThicknessRatio   0.5;
+    maxThicknessToMedialRatio 0.3;
+    minMedialAxisAngle      90;
+    nBufferCellsNoExtrude   0;
+    nLayerIter              50;
+    nRelaxedIter            20;
+}
+
+meshQualityControls
+{
+    maxNonOrtho             65;
+    maxBoundarySkewness     20;
+    maxInternalSkewness     4;
+    maxConcave              80;
+    minVol                  1e-13;
+    minTetQuality           1e-15;
+    minArea                 -1;
+    minTwist                0.02;
+    minDeterminant          0.001;
+    minFaceWeight           0.05;
+    minVolRatio             0.01;
+    minTriangleTwist        -1;
+    nSmoothScale            4;
+    errorReduction          0.75;
+
+    relaxed
+    {
+        maxNonOrtho         75;
+        minTetQuality       -1e30;
+    }
+}
+
+mergeTolerance 1e-6;
+
+// ************************************************************************* //

@@ -1,0 +1,76 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v1912                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      fvSolution;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+solvers
+{
+    p
+    {
+        solver                  GAMG;
+        smoother                GaussSeidel;
+        agglomerator            faceAreaPair;
+        mergeLevels             1;
+        cacheAgglomeration      true;
+        nCellsInCoarsestLevel   50;
+        tolerance               1e-8;
+        relTol                  0.05;
+    }
+
+    "(U|k|epsilon)"
+    {
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        nSweeps         1;
+        tolerance       1e-9;
+        relTol          0.1;
+    }
+}
+
+SIMPLE
+{
+    momentumPredictor       no;
+    nNonOrthogonalCorrectors 1;
+    consistent              no;
+
+    // sistema fechado: pressao de referencia
+    pRefCell                0;
+    pRefValue               0;
+
+    residualControl
+    {
+        p               1e-4;
+        U               1e-5;
+        "(k|epsilon)"   1e-4;
+    }
+}
+
+// SIMPLE conservador (estavel p/ MRF + malha snappy). Se estabilizar bem, tente
+// consistent yes + p 1 / U 0.9 (SIMPLEC) para acelerar.
+relaxationFactors
+{
+    fields
+    {
+        p               0.3;
+    }
+    equations
+    {
+        U               0.7;
+        k               0.7;
+        epsilon         0.7;
+    }
+}
+
+// ************************************************************************* //

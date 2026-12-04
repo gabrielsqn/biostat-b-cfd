@@ -1,0 +1,16 @@
+#!/bin/bash
+cd "${0%/*}" || exit 1
+
+rm -rf processor* postProcessing VTK dynamicCode log.* \
+       constant/polyMesh constant/extendedFeatureEdgeMesh constant/triSurface/*.stl
+
+# remove diretorios de tempo numericos (preserva 0, constant, system, 0.orig...)
+for d in *; do
+    [ -d "$d" ] || continue
+    case "$d" in
+        0) ;;
+        ""|*[!0-9.e+-]*) ;;
+        *) rm -rf "$d" ;;
+    esac
+done
+echo "caso limpo"

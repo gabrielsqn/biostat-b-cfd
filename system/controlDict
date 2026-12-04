@@ -1,0 +1,110 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v1912                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      controlDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+application     simpleFoam;
+
+startFrom       startTime;
+startTime       0;
+stopAt          endTime;
+endTime         3000;          // iteracoes (regime permanente)
+deltaT          1;
+
+writeControl    timeStep;
+writeInterval   500;
+purgeWrite      3;
+writeFormat     binary;
+writePrecision  8;
+writeCompression off;
+timeFormat      general;
+timePrecision   6;
+runTimeModifiable true;
+
+functions
+{
+    // Torque nos impelidores (setor de 180 graus: Np total = 2 x torque; ver post_np.py)
+    forces
+    {
+        type            forces;
+        libs            (forces);
+        writeControl    timeStep;
+        writeInterval   50;
+        log             yes;
+
+        patches         ("impellers.*");
+        rho             rhoInf;          // p cinematico -> escala por rhoInf
+        rhoInf          995.6;
+        CofR            (0 0 0);         // eixo do agitador = z
+    }
+
+    // Dissipacao turbulenta: media volumetrica (setor inteiro)
+    epsilonAvg
+    {
+        type            volFieldValue;
+        libs            (fieldFunctionObjects);
+        writeControl    timeStep;
+        writeInterval   50;
+        log             yes;
+        writeFields     no;
+
+        regionType      all;
+        operation       volAverage;
+        fields          (epsilon);
+    }
+
+    // Integral de epsilon (m5/s3) -> P_eps = rho * 2 * integral (checagem cruzada)
+    epsilonIntegral
+    {
+        type            volFieldValue;
+        libs            (fieldFunctionObjects);
+        writeControl    timeStep;
+        writeInterval   50;
+        log             yes;
+        writeFields     no;
+
+        regionType      all;
+        operation       volIntegrate;
+        fields          (epsilon);
+    }
+
+    // Dissipacao media dentro das zonas MRF (regiao dos impelidores)
+    epsilonAvgMRF
+    {
+        type            volFieldValue;
+        libs            (fieldFunctionObjects);
+        writeControl    timeStep;
+        writeInterval   50;
+        log             yes;
+        writeFields     no;
+
+        regionType      cellZone;
+        name            mrfZone;
+        operation       volAverage;
+        fields          (epsilon);
+    }
+
+    // y+ nas paredes (alvo 30-100 nas funcoes de parede)
+    yPlus
+    {
+        type            yPlus;
+        libs            (fieldFunctionObjects);
+        executeControl  timeStep;
+        executeInterval 500;
+        writeControl    writeTime;
+    }
+}
+
+// ************************************************************************* //

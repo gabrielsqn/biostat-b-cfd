@@ -1,0 +1,46 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v1912                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volVectorField;
+    location    "0";
+    object      U;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 1 -1 0 0 0 0];
+
+internalField   uniform (0 0 0);
+
+boundaryField
+{
+    "wall.*"        { type noSlip; }
+    "baffles.*"     { type noSlip; }
+    "impellers.*"   { type noSlip; }   // MRF impoe a velocidade da parede rotativa
+
+    top             { type slip; }     // superficie livre plana
+
+    cyc0
+    {
+        type            cyclicAMI;
+        value           $internalField;
+    }
+    cyc1
+    {
+        type            cyclicAMI;
+        value           $internalField;
+    }
+
+    // patches vazios do background (removidos pelo snappy); mantidos por seguranca
+    bottom          { type noSlip; }
+    outer           { type noSlip; }
+}
+
+// ************************************************************************* //
