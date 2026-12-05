@@ -15,7 +15,14 @@ FoamFile
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
+// hierarchical: o scotch do pacote Ubuntu e apenas um stub. 'n' e ajustado por build_mesh.py.
 numberOfSubdomains 4;
-method             scotch;
+method             hierarchical;
+
+hierarchicalCoeffs
+{
+    n       (2 2 1);
+    order   xyz;
+}
 
 // ************************************************************************* //

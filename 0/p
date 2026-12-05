@@ -16,29 +16,11 @@ FoamFile
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 dimensions      [0 2 -2 0 0 0 0];
-
 internalField   uniform 0;
 
 boundaryField
 {
-    "wall.*"        { type zeroGradient; }
-    "baffles.*"     { type zeroGradient; }
-    "impellers.*"   { type zeroGradient; }
-    top             { type zeroGradient; }
-
-    cyc0
-    {
-        type            cyclicAMI;
-        value           $internalField;
-    }
-    cyc1
-    {
-        type            cyclicAMI;
-        value           $internalField;
-    }
-
-    bottom          { type zeroGradient; }
-    outer           { type zeroGradient; }
+    ".*"            { type zeroGradient; }
 }
 
 // ************************************************************************* //

@@ -1,1 +1,30 @@
-# Biostat B 2L CFD
+# Biostat B 2 L - CFD hidrodinamico parametrico (OpenFOAM v1912)
+
+Tanque completo (360 graus), 2 turbinas Rushton + eixo, 4 chicanas, MRF, simpleFoam + realizableKE.
+Sem setor periodico, sem cyclicAMI e sem functionObjects (evita o erro "sha1" do v1912 do Ubuntu).
+
+    streamlit run app.py        # interface: parametros -> malha -> solver MPI -> KPIs -> video
+    ./Allrun [RPM=600 ...]      # mesma coisa sem interface;  ./Allclean limpa o caso
+
+| arquivo | funcao |
+|---|---|
+| `config.py` | valores padrao (`DEFAULTS`), `params.json`, validacao, execucao do OpenFOAM/MPI |
+| `build_mesh.py` | STLs + `system/geometryParams` (macros) + omega/nu/k0/eps0 + blockMesh/snappyHexMesh/checkMesh |
+| `post_process.py` | torque (pressao + cisalhamento no patch `impellers`), P, Np, P/V, Re, epsilon; video `biostat_flow.mp4` |
+| `app.py` | interface Streamlit |
+
+Dicionarios OpenFOAM sao arquivos normais (`system/`, `constant/`, `0/`); coordenadas vem de `$macros`.
+Requisitos: OpenFOAM v1912 (`/usr/share/openfoam`, override com `OF_BASHRC`), `openmpi`, `xvfb`, `pip install -r requirements.txt`.
+
+## Validacao do caso base (800 rpm, Dt 130, HL 150, Di 53 mm, agua rho 995.6 / mu 0.89 cP, 1000 iteracoes)
+
+| criterio | resultado |
+|---|---|
+| cyclicAMI / sha1 | nenhum erro |
+| malha | 454k celulas, nao-ortogonalidade max 66.3 graus, 10 faces com tetraedros ruins |
+| Np | 8.49 (oscila 8.45-8.64 entre 400 e 1000 iteracoes); alvo 8.5-10 -> no limite inferior |
+| max abs(U) | 3.71 m/s (1.67 v_tip), p99 = 3.03 m/s; picos nas arestas vivas do disco (<0.2 % do volume com U > 1.2 v_tip) |
+| tempo (4 nucleos) | malha ~2 min, solver ~0.45 s/iteracao (~7.5 min p/ 1000 it.) |
+
+Sensibilidade a malha: pas em nivel 2 (326k celulas) deram Np = 7.6; nivel 3 (454k) deram Np = 8.5.
+Reduzir para ~350k celulas com pas em nivel 3 produziu malhas com tetraedros ruins que divergiram.

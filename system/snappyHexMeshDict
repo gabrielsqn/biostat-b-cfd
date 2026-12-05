@@ -15,9 +15,9 @@ FoamFile
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
-// Niveis (celula base 3 mm):  L1 = 1.5 mm   L2 = 0.75 mm   L3 = 0.375 mm
-// Alvo ~350k celulas no setor de 180 graus (conferir no log.snappyHexMesh / checkMesh;
-// ajuste fino: niveis de imp*Core / imp*Jet e de 'baffles').
+// Niveis (h0 = Dt/cells_Dt ~ 4 mm):  L1 = h0/2   L2 = h0/4
+// Coordenadas vem de geometryParams (build_mesh.py); nada hardcoded aqui.
+#include "geometryParams"
 
 castellatedMesh true;
 snap            true;
@@ -27,51 +27,35 @@ geometry
 {
     wall.stl      { type triSurfaceMesh; name wall; }
     baffles.stl   { type triSurfaceMesh; name baffles; }
-    impellers.stl { type triSurfaceMesh; name impellers; }
+    impellers.stl { type triSurfaceMesh; name impellers; }     // 2 Rushton + eixo
     mrfZone.stl   { type triSurfaceMesh; name mrfZone; }
 
-    // regioes volumetricas de refinamento (cilindros coaxiais -> simetricas em y=0)
-    imp1Core { type searchableCylinder; point1 (0 0 0.037); point2 (0 0 0.053); radius 0.031; }
-    imp2Core { type searchableCylinder; point1 (0 0 0.097); point2 (0 0 0.113); radius 0.031; }
-    imp1Jet  { type searchableCylinder; point1 (0 0 0.031); point2 (0 0 0.059); radius 0.056; }
-    imp2Jet  { type searchableCylinder; point1 (0 0 0.091); point2 (0 0 0.119); radius 0.056; }
+    core1 { type searchableCylinder; point1 (0 0 $core1lo); point2 (0 0 $core1hi); radius $coreR; }
+    core2 { type searchableCylinder; point1 (0 0 $core2lo); point2 (0 0 $core2hi); radius $coreR; }
+    jet1  { type searchableCylinder; point1 (0 0 $jet1lo);  point2 (0 0 $jet1hi);  radius $jetR; }
+    jet2  { type searchableCylinder; point1 (0 0 $jet2lo);  point2 (0 0 $jet2hi);  radius $jetR; }
 }
 
 castellatedMeshControls
 {
-    maxLocalCells        1000000;
-    maxGlobalCells       2000000;
+    maxLocalCells        2000000;
+    maxGlobalCells       3000000;
     minRefinementCells   10;
     maxLoadUnbalance     0.10;
     nCellsBetweenLevels  2;
 
-    // sem eMesh (nao ha surfaceFeatureExtract no Allrun): arestas via implicitFeatureSnap
-    features ();
+    features ();                         // arestas via implicitFeatureSnap (sem surfaceFeatureExtract)
 
     refinementSurfaces
     {
-        wall
-        {
-            level (1 1);
-            patchInfo { type wall; inGroups (tankWall); }
-        }
-        baffles
-        {
-            level (2 2);
-            patchInfo { type wall; inGroups (tankWall); }
-        }
-        impellers
-        {
-            level (2 2);
-            patchInfo { type wall; inGroups (impellerWall); }
-        }
+        wall      { level (1 1); patchInfo { type wall; } }
+        baffles   { level (2 2); patchInfo { type wall; } }
+        impellers { level (3 3); patchInfo { type wall; } }
         mrfZone
         {
             level (1 1);
-            cellZone        mrfZone;
-            faceZone        mrfZone;
-            cellZoneInside  inside;
-            faceType        internal;
+            cellZone mrfZone;  faceZone mrfZone;
+            cellZoneInside inside;  faceType internal;
         }
     }
 
@@ -79,41 +63,27 @@ castellatedMeshControls
 
     refinementRegions
     {
-        imp1Core { mode inside; levels ((1E15 2)); }
-        imp2Core { mode inside; levels ((1E15 2)); }
-        imp1Jet  { mode inside; levels ((1E15 1)); }
-        imp2Jet  { mode inside; levels ((1E15 1)); }
+        core1 { mode inside; levels ((1E15 2)); }
+        core2 { mode inside; levels ((1E15 2)); }
+        jet1  { mode inside; levels ((1E15 1)); }
+        jet2  { mode inside; levels ((1E15 1)); }
     }
 
-    // ponto no fluido: r = 54 mm, theta ~ 34 graus (longe das chicanas a 45 graus),
-    // z = 75 mm (entre impelidores, fora das zonas MRF), y > 0 (fora do plano de corte)
-    locationInMesh (0.0453 0.0301 0.0757);
-
+    locationInMesh ($locX $locY $locZ);
     allowFreeStandingZoneFaces true;
 }
 
 snapControls
 {
-    nSmoothPatch          3;
-    tolerance             2.0;
-    nSolveIter            60;
-    nRelaxIter            5;
-    nFeatureSnapIter      10;
-    implicitFeatureSnap   true;
-    explicitFeatureSnap   false;
-    multiRegionFeatureSnap false;
+    nSmoothPatch 3;  tolerance 2.0;  nSolveIter 60;  nRelaxIter 5;  nFeatureSnapIter 10;
+    implicitFeatureSnap true;  explicitFeatureSnap false;  multiRegionFeatureSnap false;
 }
 
-// Camadas leves so na parede do tanque e nas chicanas (nao nos impelidores:
-// pas finas de 2 mm colapsam camadas). y+ alvo 30-100 -> conferir com o FO yPlus.
+// Camadas leves so em parede e chicanas (pas de 2 mm colapsam camadas); y+ alvo 30-100.
 addLayersControls
 {
     relativeSizes           true;
-    layers
-    {
-        "wall.*"    { nSurfaceLayers 2; }
-        "baffles.*" { nSurfaceLayers 2; }
-    }
+    layers { "wall.*" { nSurfaceLayers 2; }  "baffles.*" { nSurfaceLayers 2; } }
     expansionRatio          1.2;
     finalLayerThickness     0.9;
     minThickness            0.1;
@@ -134,26 +104,10 @@ addLayersControls
 
 meshQualityControls
 {
-    maxNonOrtho             65;
-    maxBoundarySkewness     20;
-    maxInternalSkewness     4;
-    maxConcave              80;
-    minVol                  1e-13;
-    minTetQuality           1e-15;
-    minArea                 -1;
-    minTwist                0.02;
-    minDeterminant          0.001;
-    minFaceWeight           0.05;
-    minVolRatio             0.01;
-    minTriangleTwist        -1;
-    nSmoothScale            4;
-    errorReduction          0.75;
-
-    relaxed
-    {
-        maxNonOrtho         75;
-        minTetQuality       -1e30;
-    }
+    maxNonOrtho 65;  maxBoundarySkewness 20;  maxInternalSkewness 4;  maxConcave 80;
+    minVol 1e-13;  minTetQuality 1e-15;  minArea -1;  minTwist 0.02;  minDeterminant 0.001;
+    minFaceWeight 0.05;  minVolRatio 0.01;  minTriangleTwist -1;  nSmoothScale 4;  errorReduction 0.75;
+    relaxed { maxNonOrtho 75; minTetQuality 1e-30; }
 }
 
 mergeTolerance 1e-6;

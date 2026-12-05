@@ -1,5 +1,12 @@
 constant/triSurface/*.stl
+system/geometryParams
 log.*
 processor*/
 postProcessing/
 constant/polyMesh/
+results.json
+mesh_meta.json
+biostat_flow.mp4
+*.foam
+__pycache__/
+[1-9]*/

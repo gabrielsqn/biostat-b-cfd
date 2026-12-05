@@ -16,31 +16,23 @@ FoamFile
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 dimensions      [0 1 -1 0 0 0 0];
-
 internalField   uniform (0 0 0);
 
 boundaryField
 {
     "wall.*"        { type noSlip; }
     "baffles.*"     { type noSlip; }
-    "impellers.*"   { type noSlip; }   // MRF impoe a velocidade da parede rotativa
-
-    top             { type slip; }     // superficie livre plana
-
-    cyc0
+    // turbinas + eixo: velocidade de parede = omega x r (dentro da MRF a zona impoe o mesmo valor)
+    "impellers.*"
     {
-        type            cyclicAMI;
-        value           $internalField;
+        type        rotatingWallVelocity;
+        origin      (0 0 0);
+        axis        (0 0 1);
+        omega       83.775804;
+        value       uniform (0 0 0);
     }
-    cyc1
-    {
-        type            cyclicAMI;
-        value           $internalField;
-    }
-
-    // patches vazios do background (removidos pelo snappy); mantidos por seguranca
-    bottom          { type noSlip; }
-    outer           { type noSlip; }
+    top             { type slip; }                    // superficie livre plana
+    "(bottom|outer)" { type noSlip; }                 // patches vazios do background (removidos pelo snappy)
 }
 
 // ************************************************************************* //

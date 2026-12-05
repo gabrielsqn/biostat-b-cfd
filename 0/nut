@@ -16,29 +16,13 @@ FoamFile
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 dimensions      [0 2 -1 0 0 0 0];
-
 internalField   uniform 0;
 
 boundaryField
 {
-    "wall.*"        { type nutkWallFunction; value uniform 0; }
-    "baffles.*"     { type nutkWallFunction; value uniform 0; }
-    "impellers.*"   { type nutkWallFunction; value uniform 0; }
-    top             { type calculated; value uniform 0; }
-
-    cyc0
-    {
-        type            cyclicAMI;
-        value           $internalField;
-    }
-    cyc1
-    {
-        type            cyclicAMI;
-        value           $internalField;
-    }
-
-    bottom          { type calculated; value uniform 0; }
-    outer           { type calculated; value uniform 0; }
+    // padrao geral primeiro; o ultimo regex que casa vence
+    ".*"                         { type calculated; value uniform 0; }
+    "(wall|baffles|impellers).*" { type nutkWallFunction; value uniform 0; }
 }
 
 // ************************************************************************* //

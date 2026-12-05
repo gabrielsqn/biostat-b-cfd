@@ -1,16 +1,8 @@
 #!/bin/bash
 cd "${0%/*}" || exit 1
-
-rm -rf processor* postProcessing VTK dynamicCode log.* \
-       constant/polyMesh constant/extendedFeatureEdgeMesh constant/triSurface/*.stl
-
-# remove diretorios de tempo numericos (preserva 0, constant, system, 0.orig...)
-for d in *; do
-    [ -d "$d" ] || continue
-    case "$d" in
-        0) ;;
-        ""|*[!0-9.e+-]*) ;;
-        *) rm -rf "$d" ;;
-    esac
+rm -rf processor* postProcessing VTK dynamicCode log.* results.json mesh_meta.json biostat_flow.mp4 \
+       constant/polyMesh constant/triSurface/*.stl system/geometryParams
+for d in *; do   # tempos numericos (preserva 0, constant, system)
+    [ -d "$d" ] && [[ "$d" =~ ^[0-9.e+-]+$ ]] && [ "$d" != 0 ] && rm -rf "$d"
 done
 echo "caso limpo"

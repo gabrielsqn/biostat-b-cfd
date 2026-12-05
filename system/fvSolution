@@ -43,7 +43,7 @@ SIMPLE
 {
     momentumPredictor       no;
     nNonOrthogonalCorrectors 1;
-    consistent              no;
+    consistent              yes;
 
     // sistema fechado: pressao de referencia
     pRefCell                0;
@@ -57,20 +57,10 @@ SIMPLE
     }
 }
 
-// SIMPLE conservador (estavel p/ MRF + malha snappy). Se estabilizar bem, tente
-// consistent yes + p 1 / U 0.9 (SIMPLEC) para acelerar.
+// SIMPLEC: p sem sub-relaxacao; equacoes a 0.8
 relaxationFactors
 {
-    fields
-    {
-        p               0.3;
-    }
-    equations
-    {
-        U               0.7;
-        k               0.7;
-        epsilon         0.7;
-    }
+    equations { U 0.8; k 0.8; epsilon 0.8; }
 }
 
 // ************************************************************************* //

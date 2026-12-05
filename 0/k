@@ -15,31 +15,15 @@ FoamFile
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
-// k = 1.5 (I U_tip)^2, U_tip = 2.22 m/s, I = 5-6 % -> ~0.05 (partida generosa)
+k0              0.0492866;                                 // = 0.01 v_tip^2 (build_mesh.py)
 dimensions      [0 2 -2 0 0 0 0];
-
-internalField   uniform 0.05;
+internalField   uniform $k0;
 
 boundaryField
 {
-    "wall.*"        { type kqRWallFunction; value uniform 0.05; }
-    "baffles.*"     { type kqRWallFunction; value uniform 0.05; }
-    "impellers.*"   { type kqRWallFunction; value uniform 0.05; }
-    top             { type zeroGradient; }
-
-    cyc0
-    {
-        type            cyclicAMI;
-        value           $internalField;
-    }
-    cyc1
-    {
-        type            cyclicAMI;
-        value           $internalField;
-    }
-
-    bottom          { type zeroGradient; }
-    outer           { type zeroGradient; }
+    // padrao geral primeiro; o ultimo regex que casa vence
+    ".*"                         { type zeroGradient; }
+    "(wall|baffles|impellers).*" { type kqRWallFunction; value $internalField; }
 }
 
 // ************************************************************************* //

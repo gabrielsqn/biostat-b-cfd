@@ -15,31 +15,15 @@ FoamFile
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
-// nut0 = Cmu k^2/eps = 0.09*0.05^2/1 ~ 2e-4 (~280 nu): partida bem amortecida
+eps0            0.873448;                                  // nut0 ~ 280 nu (build_mesh.py)
 dimensions      [0 2 -3 0 0 0 0];
-
-internalField   uniform 1.0;
+internalField   uniform $eps0;
 
 boundaryField
 {
-    "wall.*"        { type epsilonWallFunction; value uniform 1.0; }
-    "baffles.*"     { type epsilonWallFunction; value uniform 1.0; }
-    "impellers.*"   { type epsilonWallFunction; value uniform 1.0; }
-    top             { type zeroGradient; }
-
-    cyc0
-    {
-        type            cyclicAMI;
-        value           $internalField;
-    }
-    cyc1
-    {
-        type            cyclicAMI;
-        value           $internalField;
-    }
-
-    bottom          { type zeroGradient; }
-    outer           { type zeroGradient; }
+    // padrao geral primeiro; o ultimo regex que casa vence
+    ".*"                         { type zeroGradient; }
+    "(wall|baffles|impellers).*" { type epsilonWallFunction; value $internalField; }
 }
 
 // ************************************************************************* //

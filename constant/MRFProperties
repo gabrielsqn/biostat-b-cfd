@@ -15,19 +15,16 @@ FoamFile
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
-// 800 rpm = 83.776 rad/s ao redor de z. cellZone "mrfZone" criada pelo snappyHexMesh
-// (dois cilindros r = 32 mm, um por impelidor). As paredes dentro da zona
-// (impellers) giram com a zona automaticamente.
+// Zona unica (cilindro r = 0.6*Di envolvendo as duas turbinas e o eixo entre elas),
+// gerada por build_mesh.py (mrfZone.stl) como cellZone "mrfZone". omega: build_mesh.py.
 MRF1
 {
     cellZone            mrfZone;
     active              yes;
-
     nonRotatingPatches  ();
-
     origin              (0 0 0);
     axis                (0 0 1);
-    omega               83.776;
+    omega               83.775804;
 }
 
 // ************************************************************************* //

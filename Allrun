@@ -1,32 +1,13 @@
 #!/bin/bash
-# Biostat B 2 L - validacao hidrodinamica (OpenFOAM v1912, simpleFoam + MRF + cyclicAMI)
+# Execucao sem interface (equivale ao botao "Executar Simulação" do app.py).
+# Uso: ./Allrun [CHAVE=VALOR ...]   ex.: ./Allrun RPM=600 endTime=500
 cd "${0%/*}" || exit 1
+set -e
+source "${OF_BASHRC:-/usr/share/openfoam/etc/bashrc}" >/dev/null 2>&1 || true
 
-if ! command -v snappyHexMesh >/dev/null 2>&1; then
-    echo "OpenFOAM nao encontrado no PATH. Faca: source /usr/lib/openfoam/openfoam1912/etc/bashrc"
-    exit 1
-fi
-[ "${WM_PROJECT_VERSION:-}" = "v1912" ] || echo "AVISO: WM_PROJECT_VERSION=${WM_PROJECT_VERSION:-?} (caso escrito para v1912)"
-
-NP=4
-MPIRUN_OPTS=${MPIRUN_OPTS:-}      # ex.: MPIRUN_OPTS=--allow-run-as-root
-
-run() {   # run <logname> <comando...>   -> aborta no primeiro erro
-    local log="log.$1"; shift
-    echo "==> $*"
-    "$@" > "$log" 2>&1 || { echo "FALHOU: $* (ver $log)"; grep -m5 -A8 "FOAM FATAL" "$log"; exit 1; }
-}
-
-run generate_stl      python3 generate_stl.py
-run blockMesh         blockMesh
-run snappyHexMesh     snappyHexMesh -overwrite
-run checkMesh         checkMesh -allGeometry -allTopology
-grep -E "cells:|Failed|Mesh OK" log.checkMesh
-
-run decomposePar      decomposePar -force
-echo "==> mpirun -np $NP simpleFoam -parallel"
-mpirun $MPIRUN_OPTS -np $NP simpleFoam -parallel > log.simpleFoam 2>&1 \
-    || { echo "FALHOU: simpleFoam (ver log.simpleFoam)"; grep -m5 -A8 "FOAM FATAL" log.simpleFoam; exit 1; }
-run reconstructPar    reconstructPar -latestTime
-
-python3 post_np.py . | tee log.post_np
+python3 build_mesh.py ${@:+--set "$@"}          # STL + dicionarios + blockMesh + snappyHexMesh + checkMesh
+decomposePar -force > log.decomposePar
+python3 -c "import config; print(config.solver_cmd(config.load()))" | bash > log.simpleFoam 2>&1
+reconstructPar -latestTime > log.reconstructPar
+python3 post_process.py --kpis
+xvfb-run -a python3 post_process.py --video

@@ -15,80 +15,26 @@ FoamFile
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
-
-// Background em caixa (2 blocos, x<0 e x>0) para o setor de 180 graus (y >= 0).
-// Celula base = 3 mm. O snappyHexMesh recorta o cilindro (wall.stl) e descarta o resto.
-//   x in [-72, 72] mm   y in [0, 72] mm   z in [-6, 150] mm
-//   z = 150 mm (topo) e a superficie livre (patch "top", slip)
-//   y = 0: planos de corte cyclicAMI  cyc0 (x>0, theta=0)  <->  cyc1 (x<0, theta=180)
-
+// Background em caixa unica (tanque inteiro, 360 graus). Valores vem de geometryParams
+// (gerado por build_mesh.py a partir de params.json). snappyHexMesh recorta o cilindro.
 convertToMeters 1;
+#include "geometryParams"
 
 vertices
 (
-    (-0.072 0.000 -0.006)   // 0
-    ( 0.000 0.000 -0.006)   // 1
-    ( 0.000 0.072 -0.006)   // 2
-    (-0.072 0.072 -0.006)   // 3
-    (-0.072 0.000  0.150)   // 4
-    ( 0.000 0.000  0.150)   // 5
-    ( 0.000 0.072  0.150)   // 6
-    (-0.072 0.072  0.150)   // 7
-    ( 0.072 0.000 -0.006)   // 8
-    ( 0.072 0.072 -0.006)   // 9
-    ( 0.072 0.000  0.150)   // 10
-    ( 0.072 0.072  0.150)   // 11
+    ($mhalf $mhalf $zb) ($half $mhalf $zb) ($half $half $zb) ($mhalf $half $zb)
+    ($mhalf $mhalf $zt) ($half $mhalf $zt) ($half $half $zt) ($mhalf $half $zt)
 );
 
-blocks
-(
-    hex (0 1 2 3 4 5 6 7)   (24 24 52) simpleGrading (1 1 1)
-    hex (1 8 9 2 5 10 11 6) (24 24 52) simpleGrading (1 1 1)
-);
+blocks ( hex (0 1 2 3 4 5 6 7) ($nxy $nxy $nz) simpleGrading (1 1 1) );
 
 edges ();
 
 boundary
 (
-    cyc0
-    {
-        type            cyclicAMI;
-        neighbourPatch  cyc1;
-        transform       rotational;
-        rotationAxis    (0 0 1);
-        rotationCentre  (0 0 0);
-        rotationAngle   180;
-        AMIMethod       faceAreaWeightAMI;
-        requireMatch    false;
-        faces           ((1 8 10 5));
-    }
-    cyc1
-    {
-        type            cyclicAMI;
-        neighbourPatch  cyc0;
-        transform       rotational;
-        rotationAxis    (0 0 1);
-        rotationCentre  (0 0 0);
-        rotationAngle   -180;
-        AMIMethod       faceAreaWeightAMI;
-        requireMatch    false;
-        faces           ((0 1 5 4));
-    }
-    top
-    {
-        type    patch;
-        faces   ((4 5 6 7) (5 10 11 6));
-    }
-    bottom
-    {
-        type    patch;
-        faces   ((0 3 2 1) (1 2 9 8));
-    }
-    outer
-    {
-        type    patch;
-        faces   ((0 4 7 3) (3 7 6 2) (2 6 11 9) (8 9 11 10));
-    }
+    top    { type patch; faces ((4 5 6 7)); }                              // superficie livre (z = HL)
+    bottom { type patch; faces ((0 3 2 1)); }                              // descartados pelo snappy
+    outer  { type patch; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
 );
 
 mergePatchPairs ();
