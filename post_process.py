@@ -3,6 +3,7 @@
 
   python3 post_process.py --kpis                      -> results.json
   xvfb-run -a python3 post_process.py --video         -> biostat_flow.mp4
+  python3 post_process.py --figures                   -> biostat_publication.png, biostat_radial_profiles.png
 KPIs: torque (pressao + cisalhamento no patch 'impellers', tanque inteiro), P = |Mz|*omega,
 Np = P/(rho N^3 Di^5), P/V, Re, v_tip, max|U|, epsilon (media e integral) + bioprocesso():
 tempo de mistura, cisalhamento, Kolmogorov, quebra de bolhas (Hinze), kLa (Van't Riet).
@@ -12,6 +13,8 @@ import json
 import math
 import os
 
+import warnings
+
 import numpy as np
 import pyvista as pv
 
@@ -19,7 +22,9 @@ import config as cfg
 from config import ROOT
 
 pv.OFF_SCREEN = True
+warnings.filterwarnings("ignore", message="Mean of empty slice")
 RESULTS, VIDEO = os.path.join(ROOT, "results.json"), os.path.join(ROOT, "biostat_flow.mp4")
+FIG_PUB, FIG_PROF = os.path.join(ROOT, "biostat_publication.png"), os.path.join(ROOT, "biostat_radial_profiles.png")
 
 
 def blocks(mb):
@@ -117,65 +122,129 @@ def kpis(p, time=None):
     return res
 
 
-# ---- video ------------------------------------------------------------------------------
-def keep_inside(lines, valid):
-    """Corta as polilinhas nos pontos fora do fluido, preservando os trechos validos."""
-    runs = []
-    for i in range(lines.n_cells):
-        run = []
-        for pid in list(lines.get_cell(i).point_ids) + [-1]:        # -1: fecha o ultimo trecho
-            if pid >= 0 and valid[pid]:
-                run.append(pid)
-                continue
-            if len(run) > 1:
-                runs.append(run)
-            run = []
-    conn = np.hstack([[len(r)] + r for r in runs]) if runs else np.array([], int)
-    return pv.PolyData(lines.points, lines=conn)
+# ---- plano meridional y = 0 (entre chicanas a +-45 graus) ---------------------------------
+def plane_fields(internal, p, nx=520, nz=600):
+    """Amostra o campo numa grade regular XZ em y = 0 -> dict(x, z, ux, uz, eps, mask); mask = fluido."""
+    R, HL = p["Dt"] / 2, p["HL"]
+    g = pv.ImageData(dimensions=(nx, 1, nz), spacing=(2 * R / (nx - 1), 1.0, HL / (nz - 1)), origin=(-R, 0, 0))
+    s = g.sample(internal)
+    ok = s["vtkValidPointMask"].reshape(nz, nx).astype(bool)
+    U = s["U"].reshape(nz, nx, 3)
+    f = lambda a: np.where(ok, a, np.nan)
+    return dict(x=np.linspace(-R, R, nx), z=np.linspace(0, HL, nz), ux=f(U[..., 0]), uz=f(U[..., 2]),
+                eps=f(s["epsilon"].reshape(nz, nx)), mask=ok)
 
 
 def render_video(internal, patches, p, out=VIDEO, frames=120, fps=20, size=(960, 960)):
-    d, R, Di = cfg.derived(p), p["Dt"] / 2, p["Di"]
-    vt = d["v_tip"]
-    m = internal.copy()
-    U = m.point_data["U"]
-    m.point_data["Uc"] = U * np.minimum(1.0, 1.2 * vt / np.maximum(np.linalg.norm(U, axis=1), 1e-12))[:, None]
-    m.point_data["|U|"] = np.linalg.norm(m.point_data["Uc"], axis=1)
-    ctr = m.cell_centers().points
-    m = m.extract_cells(np.where(np.hypot(ctr[:, 0], ctr[:, 1]) <= 0.99 * R)[0])      # nada fora da parede
-
-    # campo meridional (u_r, u_z): sem o giro, as linhas fecham aneis de recirculacao radial/axial
-    x, y = m.points[:, 0], m.points[:, 1]
-    ur = (m.point_data["Uc"][:, 0] * x + m.point_data["Uc"][:, 1] * y) / np.maximum(np.hypot(x, y), 1e-9)
-    m.point_data["Um"] = np.c_[ur * x / np.maximum(np.hypot(x, y), 1e-9), ur * y / np.maximum(np.hypot(x, y), 1e-9),
-                               m.point_data["Uc"][:, 2]]
-    # sementes: 4 quadrantes x 2 turbinas x (2 raios x 3 alturas) no jato e nos aneis de recirculacao
-    seeds = np.array([[r * np.cos(a), r * np.sin(a), zc + dz * Di]
-                      for zc in (p["C1"], p["C2"]) for a in np.radians(15 + 90 * np.arange(4))
-                      for r in (0.75 * Di, 1.0 * Di) for dz in (-0.22, 0.0, 0.22)])
-    lines = m.streamlines_from_source(pv.PolyData(seeds), vectors="Um", integrator_type=4,
-                                      integration_direction="both", step_unit="l", initial_step_length=5e-4,
-                                      min_step_length=1e-4, max_step_length=2e-3, max_steps=20000,
-                                      max_length=0.45, terminal_speed=1e-3 * vt)
-    # o integrador extrapola alem da malha: descarta pontos fora do fluido (parede, eixo, turbinas)
-    lines = keep_inside(lines, m.find_containing_cell(lines.points) >= 0).tube(radius=0.00035)
+    """Linhas de corrente 2D (RK4, passo fino) no plano y = 0 projetado em XZ; geometria 3D nitida."""
+    d, R, Di, vt = cfg.derived(p), p["Dt"] / 2, p["Di"], cfg.derived(p)["v_tip"]
+    sl = internal.slice(normal=(0, 1, 0), origin=(0, 0, 0))
+    U = sl.point_data["U"]
+    sl.point_data["V2"] = np.c_[U[:, 0], np.zeros(len(U)), U[:, 2]]                  # [u_x, 0, u_z]
+    sl.point_data["|U|"] = np.linalg.norm(U, axis=1)
+    rs = 0.11 * Di                                                                   # raio do eixo (build_mesh.dims)
+    xs, zs = np.linspace(-0.94 * R, 0.94 * R, 19), np.linspace(0.03, 0.97, 11) * p["HL"]
+    seeds = np.array([[x, 0, z] for x in xs if abs(x) > rs for z in zs])             # grade simetrica fora do eixo
+    lines = sl.streamlines_from_source(pv.PolyData(seeds), vectors="V2", integrator_type=4,
+                                       integration_direction="both", initial_step_length=0.0008,
+                                       max_step_length=0.0015, min_step_length=1e-4, max_length=0.22,
+                                       max_steps=20000, terminal_speed=1e-3 * vt)
 
     pl = pv.Plotter(off_screen=True, window_size=list(size))
     pl.set_background("white", top="#dfe7ee")
-    pl.add_mesh(patches["wall"], color="#9ec5e8", opacity=0.07, smooth_shading=True)
-    pl.add_mesh(patches["baffles"], color="#7d8b99", opacity=0.55)
+    pl.add_mesh(patches["wall"], color="#9ec5e8", opacity=0.08, smooth_shading=True)
+    pl.add_mesh(patches["baffles"], color="#7d8b99", opacity=0.6)
     pl.add_mesh(patches["impellers"], color="#c9ced4", smooth_shading=True, specular=1.0, specular_power=60)
-    pl.add_mesh(m.slice(normal=(0, 1, 0), origin=(0, 0, 0)), scalars="|U|", cmap="viridis", clim=(0, vt),
+    pl.add_mesh(sl, scalars="|U|", cmap="viridis", clim=(0, vt), show_edges=False,
                 scalar_bar_args=dict(title="|U| [m/s]", n_labels=5, fmt="%.2f", vertical=True, color="black"))
-    pl.add_mesh(lines, color="#1b1b1b", smooth_shading=True)
-    zc = p["HL"] / 2
-    dist = 3.2 * p["Dt"]
-    pl.camera_position = [(dist * 0.94, 0, zc + dist * 0.34), (0, 0, zc), (0, 0, 1)]
+    for dy in (-4e-4, 4e-4):                                                         # copias levemente afastadas: sem z-fighting nos dois lados
+        pl.add_mesh(lines.translate((0, dy, 0), inplace=False), color="white", line_width=1.4, opacity=0.75)
+    zc, dist = p["HL"] / 2, 3.2 * p["Dt"]
+    pl.camera_position = [(0, -dist * 0.94, zc + dist * 0.30), (0, 0, zc), (0, 0, 1)]   # olha de frente para o plano XZ
     pl.open_movie(out, framerate=fps, quality=8)
-    for _ in range(frames):
-        pl.camera.Azimuth(360.0 / frames)
+    for k in range(frames):                                                          # vai-e-volta de +-65 graus: o plano nunca fica de perfil
+        a = 65 * math.sin(2 * math.pi * (k + 1) / frames) - 65 * math.sin(2 * math.pi * k / frames)
+        pl.camera.Azimuth(a)
         pl.write_frame()
     pl.close()
+    return out
+
+
+# ---- figuras de publicacao (300 DPI) ----------------------------------------------------------
+def figure_publication(internal, p, out=FIG_PUB):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import LogNorm
+    d, R, vt = cfg.derived(p), p["Dt"] / 2, cfg.derived(p)["v_tip"]
+    f = plane_fields(internal, p)
+    X, Z = np.meshgrid(f["x"] * 1e3, f["z"] * 1e3)
+    ext = [-R * 1e3, R * 1e3, 0, p["HL"] * 1e3]
+    fig, ax = plt.subplots(1, 3, figsize=(18, 5.5), dpi=300, gridspec_kw=dict(width_ratios=[1, 1, 1.25]))
+    for a in ax[:2]:
+        a.set_facecolor("#c8ccd1")                                                   # solido (eixo/impelidores) em cinza
+        a.set_xlabel("x [mm]"); a.set_ylabel("z [mm]")
+    mag = np.hypot(f["ux"], f["uz"]) / vt
+    im = ax[0].imshow(mag, origin="lower", extent=ext, cmap="viridis", vmin=0, vmax=1.2, aspect="equal")
+    ax[0].streamplot(X, Z, np.ma.masked_invalid(f["ux"]), np.ma.masked_invalid(f["uz"]), color="white",
+                     linewidth=0.7, density=2.2, arrowsize=0.8)
+    fig.colorbar(im, ax=ax[0], fraction=0.046, pad=0.03, label=r"$|\mathbf{U}|/v_{tip}$")
+    ax[0].set_title(r"(a) Velocidade e recirculação ($y=0$)")
+    eps = f["eps"]
+    im = ax[1].imshow(eps, origin="lower", extent=ext, cmap="inferno", aspect="equal",
+                      norm=LogNorm(*np.nanpercentile(eps, [1, 99.9])))
+    fig.colorbar(im, ax=ax[1], fraction=0.046, pad=0.03, label=r"$\varepsilon$ [m$^2$/s$^3$]")
+    ax[1].set_title(r"(b) Dissipação turbulenta $\varepsilon$")
+    for a in ax[:2]:                                                                 # croqui dos impelidores: posicao dos discos
+        for zc in (p["C1"], p["C2"]):
+            a.axhline(zc * 1e3, color="k", lw=0.4, ls=":")
+
+    vol = internal.compute_cell_sizes(length=False, area=False, volume=True).cell_data["Volume"]
+    gd = np.sqrt(np.maximum(internal.cell_data["epsilon"], 1e-12) / d["nu"])        # taxa de cisalhamento [1/s]
+    tau = d["mu"] * gd
+    bins = np.logspace(np.log10(gd.min()), np.log10(gd.max()), 60)
+    ax[2].hist(gd, bins=bins, weights=vol / vol.sum() * 100, color="#3b6ea5", edgecolor="white", linewidth=0.3)
+    ax[2].set_xscale("log")
+    mean = float((gd * vol).sum() / vol.sum())
+    below = float(vol[tau < 0.5].sum() / vol.sum() * 100)
+    ax[2].axvline(mean, color="k", ls="--", lw=1.2, label=rf"média volumétrica: {mean:.0f} s$^{{-1}}$ ({d['mu'] * mean:.2f} Pa)")
+    ax[2].axvline(0.5 / d["mu"], color="#b03a2e", ls=":", lw=1.2, label=r"$\tau = 0{,}5$ Pa")
+    ax[2].text(0.03, 0.97, rf"{below:.1f} % do volume com $\tau<0{{,}}5$ Pa", transform=ax[2].transAxes, va="top",
+               bbox=dict(fc="white", ec="0.6"))
+    ax[2].set_xlabel(r"$\dot\gamma=\sqrt{\varepsilon/\nu}$ [s$^{-1}$]"); ax[2].set_ylabel("fração do volume [% por classe]")
+    top = ax[2].secondary_xaxis("top", functions=(lambda g: g * d["mu"], lambda t: t / d["mu"]))
+    top.set_xlabel(r"$\tau=\mu\dot\gamma$ [Pa]")
+    ax[2].legend(loc="upper right", fontsize=8)
+    ax[2].set_title(r"(c) Distribuição volumétrica de cisalhamento")
+    fig.suptitle(f"Biostat B 2 L  |  {p['RPM']:.0f} rpm  |  {d['summary']}", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(out, dpi=300)
+    plt.close(fig)
+    return out
+
+
+def figure_profiles(internal, p, out=FIG_PROF):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    R, vt = p["Dt"] / 2, cfg.derived(p)["v_tip"]
+    f = plane_fields(internal, p)
+    r = f["x"][f["x"] >= 0]
+    fig, ax = plt.subplots(1, 2, figsize=(10, 4), dpi=300, sharex=True)
+    for zc, col, lab in ((p["C1"], "#1f77b4", "$z=C_1$"), (p["C2"], "#d95f02", "$z=C_2$")):
+        k = int(np.argmin(abs(f["z"] - zc)))
+        # media das duas metades do plano (x>0 e x<0 sao equivalentes por simetria de 180 graus)
+        ur = np.nanmean([f["ux"][k, f["x"] >= 0], -f["ux"][k, f["x"] <= 0][::-1]], axis=0) / vt
+        uz = np.nanmean([f["uz"][k, f["x"] >= 0], f["uz"][k, f["x"] <= 0][::-1]], axis=0) / vt
+        ax[0].plot(r / R, ur, color=col, label=lab)
+        ax[1].plot(r / R, uz, color=col, label=lab)
+    for a, t in zip(ax, (r"$u_r/v_{tip}$", r"$u_z/v_{tip}$")):
+        a.set_xlabel(r"$r/R_t$"); a.set_ylabel(t); a.set_xlim(0, 1); a.axhline(0, color="0.6", lw=0.6)
+        a.axvline(p["Di"] / p["Dt"], color="0.5", ls="--", lw=0.8); a.grid(alpha=0.3); a.legend()
+    ax[0].set_title("Velocidade radial (jato do Rushton)"); ax[1].set_title("Velocidade axial")
+    fig.tight_layout()
+    fig.savefig(out, dpi=300)
+    plt.close(fig)
     return out
 
 
@@ -183,12 +252,17 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--kpis", action="store_true")
     ap.add_argument("--video", action="store_true")
+    ap.add_argument("--figures", action="store_true", help="biostat_publication.png + biostat_radial_profiles.png (300 DPI)")
     ap.add_argument("--frames", type=int, default=120)
     ap.add_argument("--time", type=float, default=None, help="iteracao a processar (default: ultima)")
     a = ap.parse_args()
     params = cfg.load()
-    if a.kpis or not a.video:
+    todo = a.kpis or a.video or a.figures
+    if a.kpis or not todo:
         print(json.dumps(kpis(params, a.time), indent=2))
-    if a.video or not a.kpis:
-        render_video(*load_case(a.time), params, frames=a.frames)
-        print("video:", VIDEO)
+    if a.video or a.figures or not todo:
+        case = load_case(a.time)
+        if a.figures or not todo:
+            print(figure_publication(case[0], params), figure_profiles(case[0], params))
+        if a.video or not todo:
+            print("video:", render_video(*case, params, frames=a.frames))

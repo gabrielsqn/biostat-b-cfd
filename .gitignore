@@ -10,3 +10,5 @@ biostat_flow.mp4
 *.foam
 __pycache__/
 [1-9]*/
+biostat_publication.png
+biostat_radial_profiles.png

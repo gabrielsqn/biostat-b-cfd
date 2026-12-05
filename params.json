@@ -5,7 +5,7 @@
   "C1": 0.045,
   "C2": 0.105,
   "RPM": 800.0,
-  "thermo_model": "water_iapws",
+  "thermo_model": "manual",
   "T_C": 30.0,
   "P_bar": 1.013,
   "glycerol_wt": 0.0,
