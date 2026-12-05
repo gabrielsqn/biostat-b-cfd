@@ -9,6 +9,8 @@ import os
 import re
 import subprocess
 
+import thermo
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PARAMS_FILE = os.path.join(ROOT, "params.json")
 OF_BASHRC = os.environ.get("OF_BASHRC", "/usr/share/openfoam/etc/bashrc")
@@ -18,11 +20,14 @@ DEFAULTS = dict(
     Di=0.053,                  # diametro dos impelidores Rushton [m]
     C1=0.045, C2=0.105,        # altura (a partir do fundo) das turbinas 1 e 2 [m]
     RPM=800.0,                 # rotacao [rpm]
-    rho=995.6, mu_cP=0.89,     # fluido: densidade [kg/m3], viscosidade dinamica [cP]
+    thermo_model="water_iapws",  # modelo de fluido: ver thermo.MODELS (entradas em thermo.INPUTS abaixo)
+    **thermo.INPUTS,           # T_C, P_bar, glycerol_wt, methanol_wt, salts_gL, biomass_gL, sigma_mNm, rho_manual, mu_cP_manual
+    vvm=1.0,                   # aeracao [volume de gas / volume de liquido / min] (so para kLa)
     endTime=1000,              # iteracoes do simpleFoam
     nproc=4,                   # processos MPI
     cells_Dt=32,               # celulas base ao longo de Dt  (32 -> ~450k celulas com pas em nivel 3)
 )
+DEFAULT_PARAMS = DEFAULTS
 GEOM_KEYS = ("Dt", "HL", "Di", "C1", "C2", "cells_Dt")   # mudar estes => remalhar
 
 
@@ -38,11 +43,11 @@ def save(p, path=PARAMS_FILE):
 
 
 def derived(p):
-    """Grandezas derivadas: N [rps], omega, mu [Pa.s], nu, v_tip, Re."""
-    N = p["RPM"] / 60.0
-    mu = p["mu_cP"] * 1e-3
-    return dict(N=N, omega=2 * math.pi * N, mu=mu, nu=mu / p["rho"],
-                v_tip=math.pi * N * p["Di"], Re=p["rho"] * N * p["Di"] ** 2 / mu)
+    """Fluido (via thermo.MODELS) + N [rps], omega, v_tip, Re, vs [m/s]."""
+    th = thermo.compute(p["thermo_model"], p)
+    N, mu = p["RPM"] / 60.0, th["mu_cP"] * 1e-3
+    return dict(th, mu=mu, N=N, omega=2 * math.pi * N, v_tip=math.pi * N * p["Di"],
+                Re=th["rho"] * N * p["Di"] ** 2 / mu)
 
 
 def validate(p):
@@ -55,8 +60,14 @@ def validate(p):
         erros.append("zona MRF (+-0.3*Di em torno das turbinas) sai do volume: ajuste C1/C2/HL")
     if C2 - C1 < 0.8 * Di:
         erros.append("C2 - C1 < 0.8*Di: turbinas muito proximas")
-    if min(p["RPM"], p["rho"], p["mu_cP"], p["endTime"], p["nproc"]) <= 0:
-        erros.append("RPM, rho, mu, endTime e nproc devem ser positivos")
+    if min(p["RPM"], p["endTime"], p["nproc"]) <= 0 or p["vvm"] < 0:
+        erros.append("RPM, endTime e nproc devem ser positivos e vvm >= 0")
+    try:
+        d = derived(p)
+        if min(d["rho"], d["mu_cP"]) <= 0:
+            erros.append("rho e mu do modelo termodinamico devem ser positivos")
+    except (ValueError, KeyError) as e:
+        erros.append(f"termodinamica: {e}")
     return erros
 
 

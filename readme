@@ -28,3 +28,16 @@ Requisitos: OpenFOAM v1912 (`/usr/share/openfoam`, override com `OF_BASHRC`), `o
 
 Sensibilidade a malha: pas em nivel 2 (326k celulas) deram Np = 7.6; nivel 3 (454k) deram Np = 8.5.
 Reduzir para ~350k celulas com pas em nivel 3 produziu malhas com tetraedros ruins que divergiram.
+
+## Camada termodinamica e metricas de bioprocesso
+
+`thermo.py` (`MODELS`): `water_iapws` (Kell/VTF/IAPWS), `bmgy_bmmy_medium` (glicerol por Cheng 2008, metanol por
+Grunberg-Nissan ajustado + Szyszkowski, solutos em g/L), `high_cell_broth` (meio + Krieger-Dougherty, Newtoniano
+equivalente) e `manual`. Padrao agora e `water_iapws` a 30 C (nu = 8.0e-7); a validacao acima usou mu = 0.89 cP
+(= modelo `manual`). `P_bar` e aceito mas nao altera as propriedades.
+
+`results.json` inclui: torque (pressao + viscoso), theta95 (Nienow), gamma = sqrt(eps/nu), eta Kolmogorov,
+d_max (Hinze, C = 0.725) e d32 = 0.6 d_max (p90 de eps na descarga e media volumetrica), kLa (Van't Riet, `vvm`).
+
+Ressalvas: P/V do kLa e sem aeracao; theta95 e para impelidor unico (indicativo para 2 Rushton); ajuste
+metanol-agua aproximado; sais reduzem sigma como proxy empirico; Re < 1e4 gera aviso. Testes: `python3 -m pytest tests -q`.

@@ -4,10 +4,12 @@
   python3 post_process.py --kpis                      -> results.json
   xvfb-run -a python3 post_process.py --video         -> biostat_flow.mp4
 KPIs: torque (pressao + cisalhamento no patch 'impellers', tanque inteiro), P = |Mz|*omega,
-Np = P/(rho N^3 Di^5), P/V, Re, v_tip, max|U|, epsilon (media e integral).
+Np = P/(rho N^3 Di^5), P/V, Re, v_tip, max|U|, epsilon (media e integral) + bioprocesso():
+tempo de mistura, cisalhamento, Kolmogorov, quebra de bolhas (Hinze), kLa (Van't Riet).
 """
 import argparse
 import json
+import math
 import os
 
 import numpy as np
@@ -58,32 +60,59 @@ def torque(internal, patch, p):
     n[flip] *= -1
     dist = np.maximum(np.abs(np.einsum("ij,ij->i", c - f, n)), 1e-7)
     # pressao cinematica -> Pa; a forca do fluido no corpo tem o sentido de n (fora do fluido)
-    Fp = p["rho"] * patch.cell_data["p"][:, None] * n * A[:, None]
+    Fp = d["rho"] * patch.cell_data["p"][:, None] * n * A[:, None]
     # cisalhamento: rho (nu + nut_parede) (U_c - U_parede)_t / y   (funcao de parede)
     Uw = d["omega"] * np.c_[-f[:, 1], f[:, 0], np.zeros(len(f))]
     dU = internal.cell_data["U"][ids] - Uw
     dUt = dU - np.einsum("ij,ij->i", dU, n)[:, None] * n
-    Fv = p["rho"] * (d["nu"] + patch.cell_data["nut"])[:, None] * dUt / dist[:, None] * A[:, None]
+    Fv = d["rho"] * (d["nu"] + patch.cell_data["nut"])[:, None] * dUt / dist[:, None] * A[:, None]
     mz = lambda F: float(np.sum(f[:, 0] * F[:, 1] - f[:, 1] * F[:, 0]))
     return mz(Fp), mz(Fv)
+
+
+def wpercentile(x, w, q):
+    """Percentil q (0-100) de x ponderado por w (aqui: volume das celulas)."""
+    i = np.argsort(x)
+    return float(x[i][np.searchsorted(np.cumsum(w[i]) / w.sum(), q / 100.0)])
+
+
+def bioprocess(p, d, eps, vol, P_V, P_m):
+    """Metricas de bioprocesso a partir do campo local de epsilon, P/V (sem aeracao) e vvm."""
+    V, Dt, Di, rho, nu, sig = vol.sum(), p["Dt"], p["Di"], d["rho"], d["nu"], d["sigma"]
+    e_bar = float((eps * vol).sum() / V)
+    # Hinze-Kolmogorov: d_max = 0.725 (sigma/rho)^0.6 eps^-0.4; d32 ~ 0.6 d_max.
+    # eps >= 1e-3 e d_max <= 4 x comprimento capilar evitam valores irreais em zonas quase paradas.
+    dmax = lambda e: np.minimum(0.725 * (sig / rho) ** 0.6 * np.maximum(e, 1e-3) ** -0.4,
+                                4 * math.sqrt(sig / (rho * 9.81)))
+    e90 = wpercentile(eps, vol, 90)                                       # zona de descarga: 10 % do volume com maior eps
+    vs = p["vvm"] * V / 60.0 / (math.pi / 4 * Dt ** 2)                    # velocidade superficial do gas [m/s]
+    coal = p["salts_gL"] < 5                                              # nao-coalescente se sais >= 5 g/L
+    kla = (0.026 * P_V ** 0.4 * vs ** 0.5 if coal else 0.002 * P_V ** 0.7 * vs ** 0.2) * 3600 if vs > 0 else 0.0
+    return dict(theta95=5.9 * Dt ** (2 / 3) * P_m ** (-1 / 3) * (Di / Dt) ** (-1 / 3),   # Nienow: Grenville & Nienow (2004)
+                gamma_dot=math.sqrt(e_bar / nu), eta_K_um=(nu ** 3 / e_bar) ** 0.25 * 1e6,
+                eps_p90=e90, dmax_discharge_mm=float(dmax(e90)) * 1e3, d32_discharge_mm=0.6 * float(dmax(e90)) * 1e3,
+                dmax_mean_mm=float((dmax(eps) * vol).sum() / V) * 1e3, d32_mean_mm=0.6 * float((dmax(eps) * vol).sum() / V) * 1e3,
+                vs=vs, kLa_h=float(kla), kLa_regime="coalescente" if coal else "nao-coalescente")
 
 
 def kpis(p, time=None):
     internal, patches = load_case(time)
     d = cfg.derived(p)
-    Mp, Mv = torque(internal, patches["impellers"], p)
+    Mp, Mv = torque(internal, patches["impellers"], p)                    # pressao + cisalhamento viscoso
     Mz = Mp + Mv
     P = abs(Mz) * d["omega"]
     vol = internal.compute_cell_sizes(length=False, area=False, volume=True).cell_data["Volume"]
     V = float(vol.sum())
     umag = np.linalg.norm(internal.cell_data["U"], axis=1)
     eps = internal.cell_data["epsilon"]
-    res = dict(Mz=Mz, Mz_pressure=Mp, Mz_viscous=Mv, P=P, Np=P / (p["rho"] * d["N"] ** 3 * p["Di"] ** 5),
-               V=V, P_V=P / V, P_m=P / (p["rho"] * V), Re=d["Re"], v_tip=d["v_tip"],
+    res = dict(Mz=Mz, Mz_pressure=Mp, Mz_viscous=Mv, P=P, Np=P / (d["rho"] * d["N"] ** 3 * p["Di"] ** 5),
+               V=V, P_V=P / V, P_m=P / (d["rho"] * V), Re=d["Re"], v_tip=d["v_tip"],
                U_max=float(umag.max()), U_p99=float(np.percentile(umag, 99)),
                frac_U_gt_1p2vtip=float(vol[umag > 1.2 * d["v_tip"]].sum() / V),
                eps_avg=float((eps * vol).sum() / V), eps_int=float((eps * vol).sum()),
-               P_eps=float(p["rho"] * (eps * vol).sum()), cells=int(internal.n_cells))
+               P_eps=float(d["rho"] * (eps * vol).sum()), cells=int(internal.n_cells),
+               fluid=d["summary"], rho=d["rho"], mu_cP=d["mu_cP"], nu=d["nu"], sigma=d["sigma"])
+    res.update(bioprocess(p, d, eps, vol, P / V, P / (d["rho"] * V)))
     json.dump(res, open(RESULTS, "w"), indent=2)
     return res
 

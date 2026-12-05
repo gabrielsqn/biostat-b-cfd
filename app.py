@@ -13,6 +13,7 @@ import streamlit as st
 
 import build_mesh
 import config as cfg
+import thermo
 from config import ROOT
 
 RESULTS, VIDEO = os.path.join(ROOT, "results.json"), os.path.join(ROOT, "biostat_flow.mp4")
@@ -34,18 +35,33 @@ with st.sidebar:
     rpm = st.number_input("RPM", value=float(P0["RPM"]), step=50.0)
     iters = st.number_input("Iterações (simpleFoam)", value=int(P0["endTime"]), step=100)
     nproc = st.number_input("Processos MPI", value=int(P0["nproc"]), min_value=1, max_value=64)
+    vvm = st.number_input("Aeração [vvm] (só kLa)", value=float(P0["vvm"]), min_value=0.0, step=0.1)
     st.header("Fluido")
-    rho = st.number_input("ρ [kg/m³]", value=float(P0["rho"]))
-    mu = st.number_input("μ [cP]", value=float(P0["mu_cP"]), format="%.3f")
+    model = st.selectbox("Modelo Termodinâmico", list(thermo.MODELS), index=list(thermo.MODELS).index(P0["thermo_model"]))
+    tp = {}
+    for k in thermo.FIELDS[model]:                           # so as entradas relevantes para o modelo escolhido
+        label, lo, hi, step = thermo.UI[k]
+        tp[k] = st.number_input(label, value=float(min(max(P0[k], lo), hi)), min_value=lo, max_value=hi, step=step, key=f"{model}_{k}")
     reuse = st.checkbox("Reutilizar malha se a geometria não mudou", value=True)
     go = st.button("Executar Simulação", type="primary", use_container_width=True)
 
-params = {**P0, **g, "cells_Dt": int(cells), "RPM": rpm, "endTime": int(iters), "nproc": int(nproc), "rho": rho, "mu_cP": mu}
-d = cfg.derived(params)
-c1, c2, c3 = st.columns(3)
-c1.metric("v_tip", f"{d['v_tip']:.2f} m/s")
-c2.metric("Re", f"{d['Re']:,.0f}")
-c3.metric("ν", f"{d['nu']:.3e} m²/s")
+params = {**P0, **g, **tp, "thermo_model": model, "cells_Dt": int(cells), "RPM": rpm, "endTime": int(iters),
+          "nproc": int(nproc), "vvm": vvm}
+try:
+    d = cfg.derived(params)
+except (ValueError, KeyError) as e:
+    st.error(f"Termodinâmica: {e}")
+    st.stop()
+c = st.columns(6)
+c[0].metric("ρ", f"{d['rho']:.1f} kg/m³")
+c[1].metric("μ", f"{d['mu_cP']:.3f} cP")
+c[2].metric("ν", f"{d['nu']:.3e} m²/s")
+c[3].metric("σ", f"{d['sigma'] * 1e3:.1f} mN/m")
+c[4].metric("v_tip", f"{d['v_tip']:.2f} m/s")
+c[5].metric("Re", f"{d['Re']:,.0f}")
+st.caption(d["summary"])
+if d["Re"] < 1e4:
+    st.warning(f"Re = {d['Re']:,.0f} < 10⁴: fora do regime turbulento em que k-ε com função de parede e o Np de Rushton são válidos.")
 
 
 # ---- execucao --------------------------------------------------------------------------
@@ -118,6 +134,16 @@ if os.path.exists(RESULTS):
     k[2].metric("P/V", f"{r['P_V']:.0f} W/m³", f"{r['P_m']:.2f} W/kg", delta_color="off")
     k[3].metric("max |U|", f"{r['U_max']:.2f} m/s", f"{r['U_max'] / r['v_tip']:.2f} × v_tip", delta_color="off")
     k[4].metric("⟨ε⟩ volumétrico", f"{r['eps_avg']:.2f} m²/s³")
+    st.caption("Bioprocesso (P/V sem aeração; ε do RANS)")
+    b = st.columns(6)
+    b[0].metric("θ95 (Nienow)", f"{r['theta95']:.2f} s")
+    b[1].metric("γ̇ = √(ε/ν)", f"{r['gamma_dot']:.0f} s⁻¹")
+    b[2].metric("η Kolmogorov", f"{r['eta_K_um']:.1f} µm")
+    b[3].metric("d_max / d32 (descarga)", f"{r['dmax_discharge_mm']:.2f} / {r['d32_discharge_mm']:.2f} mm",
+                f"ε p90 = {r['eps_p90']:.1f} m²/s³", delta_color="off")
+    b[4].metric("d32 médio no tanque", f"{r['d32_mean_mm']:.2f} mm")
+    b[5].metric("kLa (Van't Riet)", f"{r['kLa_h']:.0f} h⁻¹", r["kLa_regime"], delta_color="off")
+    st.caption(f"Torque: pressão {r['Mz_pressure']:.4f} + viscoso {r['Mz_viscous']:.4f} N·m  |  fluido: {r.get('fluid', '')}")
     with st.expander("Detalhes"):
         st.json(r)
 if os.path.exists(VIDEO):
