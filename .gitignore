@@ -26,3 +26,6 @@ system/snappySteps
 tracer_*/
 twophase/
 ui_equipment_*.png
+ui_m5_invalid.png
+ui_report.md
+benchmark_report.*
