@@ -110,6 +110,8 @@ const Charts = (() => {
 
   /** Croqui em elevação (corte meridional) + vista em planta. p = parâmetros; devolve HTML de dois SVGs. */
   function schematic(p) {
+    const pos = ["Dt", "HL", "Di", "C1", "C2"].every(k => Number.isFinite(p[k]) && p[k] > 0) && ["H_vessel_mm", "blade_height_mm", "shaft_diameter_mm", "baffle_width_mm"].every(k => Number.isFinite(p[k]) && p[k] > 0);
+    if (!pos) return { elevation: '<div class="empty">Dimensões inválidas (≤ 0 ou não finitas): croqui não desenhado.</div>', plan: "" };
     const mm = k => p[k] * 1e3, Dt = mm("Dt"), HL = mm("HL"), Di = mm("Di"), R = Dt / 2, Hv = p.H_vessel_mm;
     const fed = p.operation_mode === "fed_batch", A = Math.PI / 4 * Dt * Dt;
     const hl = V => V * 1e6 / A, HL0 = fed ? hl(p.V0_L) : HL, HLf = fed ? hl(p.Vf_L) : HL, top = Math.max(Hv, HLf, HL);
