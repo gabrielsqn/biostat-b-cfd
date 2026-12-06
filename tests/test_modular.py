@@ -131,3 +131,26 @@ def test_hinze_d32_default(case):
 def test_solver_command():
     assert cfg.solver_cmd(P()).endswith("simpleFoam -parallel")
     assert cfg.solver_cmd(P(), "twoPhaseEulerFoam").endswith("twoPhaseEulerFoam -parallel")
+
+
+def test_hl_from_working_volume_roundtrip():
+    p = dict(cfg.DEFAULTS, n_impellers=1)
+    for V in (0.5, 1.2, 1.95):
+        HL = cfg.HL_from_Vworking(p, V)
+        assert cfg.geom_report(dict(p, HL=HL))["V_working_L"] == pytest.approx(V, rel=1e-6)
+    with pytest.raises(ValueError):
+        cfg.HL_from_Vworking(p, 50.0)
+    with pytest.raises(ValueError):
+        cfg.HL_from_Vworking(p, 0.0)
+
+
+def test_api_volume_endpoint():
+    from fastapi.testclient import TestClient
+    import server
+    c = TestClient(server.app)
+    r = c.post("/api/volume", json=dict(params=dict(cfg.DEFAULTS), V_working_L=1.2))
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["V_working_L"] == pytest.approx(1.2, rel=1e-6) and j["V_capacity_L"] > j["V_working_L"] and j["V_headspace_L"] > 0
+    assert c.post("/api/volume", json=dict(params=dict(cfg.DEFAULTS), V_working_L=999)).status_code == 422
+    assert c.post("/api/volume", json=dict(params=dict(cfg.DEFAULTS), V_working_L="x")).status_code == 422

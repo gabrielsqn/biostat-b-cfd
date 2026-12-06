@@ -94,6 +94,21 @@ def geometry(body: dict = Body(...)):
     return safe(lambda: out)
 
 
+@app.post("/api/volume")
+def volume_(body: dict = Body(...)):
+    """Volume de trabalho -> altura de liquido (unica fonte da conversao); devolve tambem capacidade, headspace e % de enchimento."""
+    p = coerce(body.get("params"))
+    try:
+        V = float(body.get("V_working_L"))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "V_working_L deve ser numérico")
+    if not math.isfinite(V):
+        raise HTTPException(422, "V_working_L deve ser finito")
+    HL = safe(lambda: cfg.HL_from_Vworking(p, V))
+    r = cfg.geom_report(dict(p, HL=HL))
+    return dict(HL=HL, HL_mm=HL * 1e3, V_working_L=r["V_working_L"], V_capacity_L=r["V_vessel_L"], V_headspace_L=r["V_vessel_L"] - r["V_liquid_geom_L"], fill_pct=r["fill_pct"])
+
+
 @app.post("/api/thermo")
 def thermo_(body: dict = Body(...)):
     p = coerce(body)

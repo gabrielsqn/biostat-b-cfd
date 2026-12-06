@@ -36,4 +36,6 @@ jobs:
             benchmark_report.json
             ui_report.md
             ui_m5_invalid.png
+            ui_equipment_light.png
+            ui_equipment_dark.png
             server.log

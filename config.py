@@ -99,6 +99,22 @@ def geom_report(p):
                 fill_pct=100 * HL / (p["H_vessel_mm"] * 1e-3))
 
 
+def HL_from_Vworking(p, V_L, tol=1e-9):
+    """Altura de liquido [m] que produz o volume de TRABALHO V_L (geometrico menos internos deslocados), por bissecao em geom_report.
+    Fonte unica para o controle de volume da interface: a visualizacao nunca converte volume em altura por conta propria."""
+    Hv = p["H_vessel_mm"] * 1e-3
+    f = lambda h: geom_report(dict(p, HL=h))["V_working_L"] - V_L
+    if V_L <= 0 or f(Hv) < 0:
+        raise ValueError(f"volume de trabalho {V_L:g} L fora de (0; {geom_report(dict(p, HL=Hv))['V_working_L']:.4g}] L (capacidade do vaso)")
+    lo, hi = 0.0, Hv
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if f(mid) < 0 else (lo, mid)
+        if hi - lo < tol:
+            break
+    return 0.5 * (lo + hi)
+
+
 def geom_of(p):
     """Subconjunto de p que define a malha (o aspersor so existe no modo two_phase)."""
     return {k: (p["physics_mode"] == "two_phase" if k == "sparger_on" else p[k]) for k in GEOM_KEYS}

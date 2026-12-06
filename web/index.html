@@ -3,18 +3,32 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F4F3EF">
 <title>Biostat Hydrodynamic Intelligence Platform</title>
+<script>
+  /* tema antes da pintura: preferência salva ou do sistema (evita piscar) */
+  (function () { var t = null; try { t = localStorage.getItem("bhip.theme"); } catch (e) {}
+    if (t !== "light" && t !== "dark") t = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", t); })();
+</script>
+<link rel="preload" href="fonts/manrope-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="app.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
 </head>
 <body>
+<a class="skip" href="#main">Pular para o conteúdo</a>
 <div class="shell">
-  <aside class="rail" id="rail"></aside>
-  <div class="stage">
+  <aside class="rail" id="rail" aria-label="Áreas da plataforma"></aside>
+  <div class="stage-col">
     <header class="top" id="top"></header>
+    <nav class="subnav" id="subnav" aria-label="Seções da área"></nav>
     <main id="main" tabindex="-1"></main>
   </div>
 </div>
-<div id="tip" class="tip" hidden></div>
+<div id="tip" class="tip" hidden role="status"></div>
+<script src="icons.js"></script>
 <script src="charts.js"></script>
 <script src="app.js"></script>
 </body>

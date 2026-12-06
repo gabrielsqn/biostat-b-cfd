@@ -6,7 +6,7 @@ trajetória dinâmica do cultivo. A interface é independente do motor de cálcu
 
     pip install -r requirements.txt
     python3 server.py              # http://127.0.0.1:8000   (API FastAPI + SPA em web/)
-    python3 -m pytest tests -q     # 73 testes, sem OpenFOAM
+    python3 -m pytest tests -q     # 75 testes, sem OpenFOAM
 
 ## Arquitetura
 
@@ -49,6 +49,28 @@ Não implementado (declarado): CFD com reologia não newtoniana (só camada anal
   variantes (intervalo) e esquema upwind (viés favorável à mistura): estimativa inferior, sensibilidade à malha não avaliada.
 - Potência e torque por impelidor; |U| absoluto, médio, componentes cilíndricas, volume em baixa circulação, percentis de γ̇, η_K (P99), Nq por fluxo radial.
 - Sem nota única de qualidade: quatro dimensões, “não avaliado” quando falta ensaio.
+
+## Interface (sistema visual "Organic Deeptech")
+
+Cinco áreas — **Equipamento**, **Processo**, **Simulação**, **Análise**, **Gêmeo digital** — com seções por área (divulgação progressiva).
+
+* **Configurador 3D** (`web/bioreactor3d.js`, Three.js r169 incorporado em `web/vendor/`): vaso de vidro, aço inox, líquido, impelidores, eixo,
+  chicanas, aspersor e entrada de alimentação, construídos a partir dos mesmos parâmetros usados nos cálculos. Clique no modelo ou na lista de
+  componentes (teclado) para abrir o painel contextual com os parâmetros daquele componente; componentes que violam a validação da geometria
+  ficam destacados (cor + rótulo "inválido"), com a mensagem do servidor.
+* **Nível de líquido = volume de trabalho da geometria.** O controle de volume chama `/api/volume` (bissecção em `config.geom_report`); o 3D lê a
+  altura de líquido de `/api/geometry` e nunca converte volume em altura por conta própria. Capacidade do vaso, volume de trabalho e headspace são
+  mostrados separadamente. Nenhum cálculo de engenharia roda na camada de renderização.
+* **A animação é ilustrativa, não CFD**: ondas, bolhas e traçadores de circulação respondem a rpm, volume, vvm e tipo de impelidor, com rótulo fixo
+  na tela. A rotação visual é escalonada (a real causaria aliasing). Campos simulados só aparecem em *Simulação → Visualização CFD*, com escala e unidade.
+* **Gráficos científicos** com eixos e unidades, exportação SVG/PNG/CSV e painel de procedência (modelo, versão, execução, data, entradas, unidades,
+  método, fonte, validação, limitações).
+* Temas claro e escuro por tokens CSS (`web/app.css`), Manrope e IBM Plex Mono auto-hospedadas (OFL), ícones Lucide (ISC), `prefers-reduced-motion`
+  respeitado, foco visível, navegação por teclado, status nunca só por cor. Sem WebGL, o configurador cai para o esquema 2D.
+* Sensores não são modelados (não há dados de engenharia para representá-los).
+
+Verificação: `scripts/ui_check.js` (Chromium headless, WebGL por software) cobre navegação, 3D, seleção, sincronia volume/rpm/vvm, temas,
+exportação, movimento reduzido e responsividade; roda no GitHub Actions (`verificacao-numerica`).
 
 ## Limitações conhecidas
 

@@ -2,7 +2,7 @@
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const fmt = Charts.fmt;
 const S = { p: null, meta: null, view: "equipment", calib: null, useCalib: false, level: 2, job: null, tab: "kpi", sel: null,
-            traj: null, thermo: null, field: "U", lastResults: null };
+            traj: null, thermo: null, field: "U", lastResults: null, geom: null, v3d: null, lastView: {} };
 
 async function api(url, body, method) {
   const r = await fetch(url, { method: method || (body ? "POST" : "GET"), headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
@@ -18,11 +18,10 @@ const conf = c => c ? `<span class="conf ${c}">confiança <b>${c}</b></span>` : 
 const dot = st => `<span class="dot ${st}"></span>`;
 
 /* ------------------------------------------------------------------ campos de formulário */
-const GEOM_KEYS = new Set(Object.keys({}));
 function field(key, label, o = {}) {
   const sc = o.scale || 1, v = S.p[key] * sc, dis = o.disabled ? "disabled" : "";
   const st = o.status ? `<select class="status-sel" data-status="${key}" title="procedência da dimensão">${["informada", "estimada", "assumida"].map(x => `<option ${((S.p.geom_status || {})[key] || S.meta.geom_status[key]) === x ? "selected" : ""}>${x}</option>`).join("")}</select>` : "";
-  return `<label class="f"><span>${label}<em>${o.unit || ""}</em></span><div class="row" style="flex-wrap:nowrap"><input type="number" data-k="${key}" data-sc="${sc}" value="${+v.toPrecision(7)}" step="${o.step || "any"}" ${o.min !== undefined ? `min="${o.min}"` : ""} ${o.max !== undefined ? `max="${o.max}"` : ""} ${dis}>${st}</div></label>`;
+  return `<label class="f${o.status ? " has-st" : ""}"><span>${label}<em>${o.unit || ""}</em></span><div class="row" style="flex-wrap:nowrap"><input type="number" data-k="${key}" data-sc="${sc}" value="${+v.toPrecision(7)}" step="${o.step || "any"}" ${o.min !== undefined ? `min="${o.min}"` : ""} ${o.max !== undefined ? `max="${o.max}"` : ""} ${dis}>${st}</div></label>`;
 }
 function select(key, label, opts, o = {}) {
   return `<label class="f"><span>${label}</span><select data-k="${key}" data-type="${o.type || "str"}">${opts.map(([v, t]) => `<option value="${v}" ${String(S.p[key]) === String(v) ? "selected" : ""}>${t}</option>`).join("")}</select></label>`;
@@ -32,11 +31,14 @@ const panel = (title, body, meta = "", id = "") => `<section class="panel" ${id 
 const panelFlush = (title, body, meta = "", id = "") => `<section class="panel" ${id ? `id="${id}"` : ""}><header><h3>${title}</h3><span class="meta">${meta}</span></header><div class="body flush">${body}</div></section>`;
 const kpi = (l, v, u, s = "", tag = "") => `<div class="kpi"><div class="l"><span>${l}</span></div><div class="v">${v}<small>${u}</small></div><div class="s">${s}${tag ? " " + tagHTML(tag) : ""}</div></div>`;
 
+/* delegados de formulário: toda alteração grava em S.p (com escala) e sincroniza campos duplicados */
+const syncInputs = (k, v, except) => $$(`[data-k="${k}"]`).forEach(x => { if (x !== except && x.type === "number") x.value = +(v * (+x.dataset.sc || 1)).toPrecision(7); });
 document.addEventListener("input", e => {
   const el = e.target;
   if (el.dataset.k !== undefined && el.type === "number") {
     const v = parseFloat(el.value); if (isNaN(v)) return;
-    S.p[el.dataset.k] = v / (+el.dataset.sc || 1); onParams(el.dataset.k);
+    S.p[el.dataset.k] = v / (+el.dataset.sc || 1); syncInputs(el.dataset.k, S.p[el.dataset.k], el); onParams(el.dataset.k);
+    if (S.view === "equipment" && (el.dataset.k === "RPM" || el.dataset.k === "vvm")) paintState();          // rotação e aeração: resposta imediata, sem esperar a API
   }
 });
 document.addEventListener("change", e => {
@@ -46,44 +48,75 @@ document.addEventListener("change", e => {
   if (el.dataset.k !== undefined && el.type === "checkbox") { S.p[el.dataset.k] = el.checked; onParams(el.dataset.k); }
 });
 document.addEventListener("click", e => {
-  const b = e.target.closest(".seg button"); if (!b) return;
+  const b = e.target.closest(".seg button[data-v]"); if (!b || !b.parentElement.dataset.seg) return;
   S.p[b.parentElement.dataset.seg] = b.dataset.v; onParams(b.parentElement.dataset.seg, true);
 });
 
-/* ------------------------------------------------------------------ navegação */
-const NAV = [
-  ["grp", "Caracterização"], ["equipment", "M0", "Equipamento", "geometria e internos"], ["medium", "M0", "Meio & operação", "propriedades, regime, presets"],
-  ["grp", "Modelos"], ["analytic", "M1", "Calculadora analítica", "equações e correlações"], ["cfd", "M2", "Motor CFD", "OpenFOAM · mono e bifásico"], ["predict", "M3", "Predição", "sensibilidade e substituto"],
-  ["grp", "Dados e processo"], ["experimental", "M4", "Experimental", "validação e calibração"], ["twin", "M5", "Processo dinâmico", "trajetória do cultivo"], ["trace", "—", "Rastreabilidade", "execuções e metadados"]];
-function renderRail() {
-  $("#rail").innerHTML = `<div class="brand"><b>Biostat Hydrodynamic<br>Intelligence Platform</b><span>CFD · predição · gêmeo digital</span></div><nav class="nav">` +
-    NAV.map(n => n[0] === "grp" ? `<div class="grp">${n[1]}</div>` : `<a data-view="${n[0]}" class="${S.view === n[0] ? "on" : ""}"><i>${n[1]}</i><b style="font-weight:500">${n[2]}</b><small>${n[3]}</small></a>`).join("") +
-    `</nav><div class="railfoot">OpenFOAM ${esc(S.meta.environment.openfoam)}<br>commit ${esc(S.meta.environment.git)}</div>`;
-  $$("#rail a").forEach(a => a.onclick = () => go(a.dataset.view));
+new MutationObserver(() => $$('input:not([autocomplete])').forEach(i => { i.setAttribute('autocomplete', 'off'); if (i.type === 'text' || i.type === 'number') i.setAttribute('spellcheck', 'false'); if (!i.name && i.dataset.k) i.name = i.dataset.k; })).observe(document.body, { childList: true, subtree: true });
+
+/* ------------------------------------------------------------------ tema */
+function applyTheme(t) {
+  document.documentElement.setAttribute("data-theme", t); try { localStorage.setItem("bhip.theme", t); } catch (e) {}
+  if (S.v3d) S.v3d.setTheme(t); $('meta[name="theme-color"]')?.setAttribute("content", t === "dark" ? "#202827" : "#F4F3EF"); const b = $("#themebtn"); if (b) { b.innerHTML = Icons(t === "dark" ? "sun" : "moon", 20); b.setAttribute("aria-label", t === "dark" ? "Usar tema claro" : "Usar tema escuro"); b.title = b.getAttribute("aria-label"); }
 }
-function go(v) { S.view = v; renderRail(); renderTop(); VIEWS[v](); $("#main").scrollTop = 0; }
+const theme = () => document.documentElement.getAttribute("data-theme");
+
+/* ------------------------------------------------------------------ navegação: cinco áreas */
+const AREAS = [
+  { id: "equipment", icon: "container", label: "Equipamento", hint: "vaso, internos e volume", views: [["equipment", "Configurador"]] },
+  { id: "process", icon: "flask-conical", label: "Processo", hint: "meio, regime e operação", views: [["medium", "Meio e operação"]] },
+  { id: "simulation", icon: "cpu", label: "Simulação", hint: "analítica e CFD", views: [["analytic", "Calculadora analítica"], ["cfd", "Motor CFD"], ["cfdviz", "Visualização CFD"]] },
+  { id: "analysis", icon: "chart-line", label: "Análise", hint: "predição, dados e rastreio", views: [["predict", "Predição e otimização"], ["experimental", "Experimental"], ["trace", "Rastreabilidade"]] },
+  { id: "twin", icon: "activity", label: "Gêmeo digital", hint: "trajetória do cultivo", views: [["twin", "Processo dinâmico"]] }];
+const areaOf = v => AREAS.find(a => a.views.some(x => x[0] === v));
+function renderRail() {
+  $("#rail").innerHTML = `<div class="brand"><b>Biostat Hydrodynamic<br>Intelligence Platform</b><span>Hidrodinâmica, predição e gêmeo digital</span></div><nav class="nav" aria-label="Áreas">` +
+    AREAS.map(a => `<a href="#${a.views[0][0]}" data-area="${a.id}" data-first="${a.views[0][0]}" class="${areaOf(S.view)?.id === a.id ? "on" : ""}" ${areaOf(S.view)?.id === a.id ? 'aria-current="page"' : ""}>${Icons(a.icon, 20)}<b>${a.label}</b><small>${a.hint}</small></a>`).join("") +
+    `</nav><div class="railfoot">OpenFOAM ${esc(S.meta.environment.openfoam)}<br>commit ${esc(S.meta.environment.git)}</div>`;
+  $$("#rail a").forEach(a => a.onclick = ev => { ev.preventDefault(); const ar = AREAS.find(x => x.id === a.dataset.area); go(areaOf(S.view)?.id === ar.id ? S.view : S.lastView?.[ar.id] || ar.views[0][0]); });
+  const a = areaOf(S.view);
+  $("#subnav").innerHTML = a.views.length > 1 ? a.views.map(([v, t]) => `<a href="#${v}" data-view="${v}" class="${S.view === v ? "on" : ""}" ${S.view === v ? 'aria-current="page"' : ""}>${t}</a>`).join("") : "";
+  $("#subnav").hidden = a.views.length < 2; $$("#subnav a").forEach(x => x.onclick = ev => { ev.preventDefault(); go(x.dataset.view); });
+}
+function go(v) {
+  if (S.v3d && v !== "equipment") { S.v3d.destroy(); S.v3d = null; }
+  S.view = v; (S.lastView ||= {})[areaOf(v).id] = v; renderRail(); renderTop(); VIEWS[v](); $("#main").scrollTop = 0; try { history.replaceState(null, "", "#" + v); } catch (e) {}
+}
 
 /* ------------------------------------------------------------------ cabeçalho */
 async function renderTop() {
   let t = S.thermo;
   try { t = S.thermo = await api("/api/thermo", S.p); } catch (e) { t = null; }
   const g = await api("/api/geometry", S.p).catch(() => null);
-  const eq = S.eqName ? `<span class="eq">${esc(S.eqName)}</span>` : "";
+  const ar = areaOf(S.view), vt = ar.views.find(x => x[0] === S.view)[1], eq = S.eqName ? `<span class="eq">${esc(S.eqName)}</span>` : "";
   const cs = [`${fmt(S.p.RPM, 4)} rpm`, g ? `V ${fmt(g.report.V_working_L, 3)} L` : "", t ? `${fmt(t.rho, 4)} kg/m³ · ${fmt(t.mu_cP, 3)} cP` : "",
-    S.p.physics_mode === "two_phase" ? "Euler-Euler" : "RANS monofásico", S.p.operation_mode === "fed_batch" ? "fed-batch" : "batch"].filter(Boolean);
-  $("#top").innerHTML = `<h1>${esc(VIEW_TITLE[S.view])}</h1>${eq}<div class="chips">${cs.map(c => `<span class="chip">${c}</span>`).join("")}${S.job && S.job.state === "running" ? `<span class="chip run">CFD ${(S.job.progress * 100).toFixed(0)} %</span>` : ""}</div>`;
+    `${S.p.physics_mode === "two_phase" ? "bifásico" : "monofásico"} · ${S.p.operation_mode === "fed_batch" ? "fed-batch" : "batch"}`].filter(Boolean);
+  $("#top").innerHTML = `<h1>${esc(ar.views.length > 1 ? `${ar.label} · ${vt}` : ar.label)}</h1>${eq}<div class="chips">${cs.map(c => `<span class="chip">${c}</span>`).join("")}${S.job && S.job.state === "running" ? `<span class="chip run">CFD ${(S.job.progress * 100).toFixed(0)} %</span>` : ""}</div>` +
+    `<button class="iconbtn" id="themebtn" type="button"></button>`;
+  $("#themebtn").onclick = () => applyTheme(theme() === "dark" ? "light" : "dark"); applyTheme(theme());
 }
-const VIEW_TITLE = { equipment: "Equipamento", medium: "Meio & operação", analytic: "Calculadora analítica", cfd: "Motor CFD", predict: "Predição", experimental: "Experimental", twin: "Processo dinâmico", trace: "Rastreabilidade" };
+
+/* procedência das figuras: preenchida a partir do estado atual; cada gráfico acrescenta o que é específico (o.prov) */
+const hash = s => { let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16).padStart(8, "0"); };
+const PROV = {
+  predict: ["analytic.py — correlações (nível " + "{L}" + ")", "varredura unidimensional da calculadora analítica", "Np (Rushton), Michel–Miller, Van't Riet, Grenville–Nienow", "correlações fora da faixa são sinalizadas; sem validação experimental da planta", "válido nas faixas de cada correlação; kLa de Van't Riet é extrapolado em caldo celular denso"],
+  twin: ["trajectory.py + feeding.py", "estados sucessivos → propriedades → hidrodinâmica analítica; balanço de massa (RK4) quando ativado", "feeding.py, bioprocess.py (Benson–Krause), analytic.py", "balanço de massa verificado por testes; OTR/OUR é indicativo", "biomassa não é prevista; qO₂ é hipótese; balanço de O₂ global, sem gradientes locais"],
+  cfd: ["OpenFOAM v1912 — simpleFoam, k-ε realizável, MRF", "pós-processamento por integração nas superfícies dos impelidores", "execução registrada (aba Rastreabilidade)", "ver qualidade em quatro dimensões; sem validação experimental salvo dado cadastrado", "campo estacionário (MRF); P é dissipada no fluido, não a potência do motor"]};
+Charts.provenance = o => {
+  const k = S.view === "twin" ? "twin" : S.view === "cfd" || S.view === "cfdviz" ? "cfd" : "predict", [m, me, so, va, li] = PROV[k], fixed = (S.p.RPM, ["RPM", "vvm", "T_C", "HL"].map(x => `${x} = ${fmt(S.p[x] * (x === "HL" ? 1e3 : 1), 4)}`).join(" · "));
+  return { "Modelo": m.replace("{L}", S.level), "Versão": `plataforma ${S.meta.environment.git}${k === "cfd" ? " · OpenFOAM " + S.meta.environment.openfoam : ""}`, "Execução": k === "cfd" && S.lastResults?.results?.inputs_hash ? `hash ${S.lastResults.results.inputs_hash}` : "cálculo instantâneo (sem execução registrada)",
+    "Gerado em": new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC", "Entradas": `${fixed} · hash do cliente ${hash(JSON.stringify(S.p))}`, "Unidades": `${o.xLabel || "x"}; ${o.yLabel || "y"}`, "Método": me, "Fonte": so, "Validação": S.useCalib ? "calibrado com dados experimentais cadastrados (nível 3)" : va, "Limitações": li };
+};
 
 const onParams = debounce(async (key, rerender) => {
   save(); renderTop();
-  if (S.view === "equipment") await updateEquipment();
+  if (S.view === "equipment") await updateEquipment(rerender);
   if (S.view === "medium") updateMedium(rerender);
   if (S.view === "analytic") updateAnalytic();
   if (S.view === "cfd" && rerender) VIEWS.cfd();
 }, 220);
 
-/* ------------------------------------------------------------------ M0 · equipamento */
+/* ------------------------------------------------------------------ Equipamento · configurador 3D */
 const DIMS = [
   ["Vaso", [["Dt", "Diâmetro interno Dt", 1e3, "mm"], ["H_vessel_mm", "Altura interna do vaso", 1, "mm"], ["HL", "Altura de líquido HL", 1e3, "mm"]]],
   ["Impelidores", [["Di", "Diâmetro Di", 1e3, "mm"], ["C1", "Cota do impelidor 1 (C1)", 1e3, "mm"], ["C2", "Cota do impelidor 2 (C2)", 1e3, "mm"],
@@ -91,56 +124,173 @@ const DIMS = [
                    ["disc_diameter_mm", "Diâmetro do disco (Rushton)", 1, "mm"], ["disc_thickness_mm", "Espessura do disco", 1, "mm"], ["shaft_diameter_mm", "Diâmetro do eixo", 1, "mm"]]],
   ["Chicanas", [["baffle_width_mm", "Largura radial", 1, "mm"], ["baffle_thickness_mm", "Espessura", 1, "mm"]]],
   ["Aspersor (anel)", [["sparger_diameter_mm", "Diâmetro médio do anel", 1, "mm"], ["sparger_height_mm", "Cota do topo (patch de entrada)", 1, "mm"]]]];
+const PART_LABEL = { vessel: "Vaso", liquid: "Líquido", impeller: "Impelidor", shaft: "Eixo", baffles: "Chicanas", sparger: "Aspersor", feed: "Entrada de alimentação" };
+const PART_ICON = { vessel: "container", liquid: "droplets", impeller: "rotate-ccw", shaft: "sliders-horizontal", baffles: "layers", sparger: "activity", feed: "flask-conical" };
+/* código de validação → componente afetado (a interface só repete o que a validação do servidor diz) */
+const CODE_PART = { HL_GT_VESSEL: "vessel", FILL_HIGH: "vessel", IMPELLER_EMERGED: "impeller", MRF_OUT_OF_LIQUID: "impeller", MRF_BELOW_BOTTOM: "impeller", IMPELLER_SPACING: "impeller", DISC_GT_DI: "impeller", DI_GE_DT: "impeller", DI_RATIO: "impeller",
+  SHAFT_GE_DI: "shaft", SPARGER_OUT_OF_LIQUID: "sparger", BAFFLE_GE_RADIUS: "baffles", BAFFLE_HITS_IMPELLER: "baffles", FED_VOLUMES: "liquid" };
+const ctxFields = {
+  vessel: () => `${field("Dt", "Diâmetro interno Dt", { unit: "mm", scale: 1e3, step: 1, min: 20, max: 1000, status: true })}${field("H_vessel_mm", "Altura interna", { unit: "mm", step: 1, min: 10, status: true })}`,
+  impeller: () => `${select("impeller_type", "Tipo", [["rushton", "Rushton"], ["pitched_blade", "Pás inclinadas 45°"]])}${select("n_impellers", "Impelidores", [[1, "1"], [2, "2"]], { type: "int" })}${select("n_blades", "Pás por impelidor", [3, 4, 6, 8].map(v => [v, v]), { type: "int" })}
+    ${field("Di", "Diâmetro Di", { unit: "mm", scale: 1e3, step: 1, status: true })}${field("C1", "Cota do impelidor 1", { unit: "mm", scale: 1e3, step: 1, status: true })}${field("C2", "Cota do impelidor 2", { unit: "mm", scale: 1e3, step: 1, disabled: S.p.n_impellers == 1, status: true })}
+    ${field("blade_length_mm", "Comprimento da pá", { unit: "mm", step: .5 })}${field("blade_height_mm", "Altura da pá", { unit: "mm", step: .5 })}${field("blade_thickness_mm", "Espessura da pá", { unit: "mm", step: .1 })}
+    ${field("disc_diameter_mm", "Diâmetro do disco", { unit: "mm", step: .5, disabled: S.p.impeller_type !== "rushton" })}${field("disc_thickness_mm", "Espessura do disco", { unit: "mm", step: .1, disabled: S.p.impeller_type !== "rushton" })}`,
+  shaft: () => field("shaft_diameter_mm", "Diâmetro do eixo", { unit: "mm", step: .5, status: true }),
+  baffles: () => `${select("n_baffles", "Chicanas", [[0, "0 (sem)"], [3, "3"], [4, "4"]], { type: "int" })}${field("baffle_width_mm", "Largura radial", { unit: "mm", step: .5, disabled: S.p.n_baffles == 0 })}${field("baffle_thickness_mm", "Espessura", { unit: "mm", step: .1, disabled: S.p.n_baffles == 0 })}`,
+  sparger: () => `${select("physics_mode", "Modo físico", [["single_phase", "Monofásico (aspersor inativo)"], ["two_phase", "Bifásico (aspersor ativo)"]])}${field("sparger_diameter_mm", "Diâmetro médio do anel", { unit: "mm", step: .5, status: true })}${field("sparger_height_mm", "Cota do topo", { unit: "mm", step: .5, status: true })}${field("vvm", "Aeração", { unit: "vvm", step: .05, min: 0 })}`,
+  feed: () => `${select("feed_point", "Ponto de alimentação", [["top_surface", "Superfície (topo)"], ["impeller_discharge", "Descarga do impelidor"]])}${field("F_feed_mLh", "Vazão F", { unit: "mL/h", step: 1, min: 0, disabled: S.p.operation_mode !== "fed_batch" })}`,
+  liquid: () => "" };
+const PART_NOTE = {
+  vessel: "As alturas e volumes abaixo são calculados a partir desta geometria.", impeller: "A rotação visual é proporcional à agitação, mas não representa a velocidade angular real.",
+  shaft: "O eixo desloca volume de líquido; o volume de trabalho já desconta esse efeito.", baffles: "Chicanas deslocam volume e interferem no impelidor se forem largas demais.",
+  sparger: "O aspersor só entra no cálculo no modo bifásico. Bolhas ilustrativas aparecem quando a aeração é maior que zero.", feed: "A posição define onde o CFD injeta a alimentação; o tubo é uma representação esquemática.", liquid: "O nível é a altura de líquido calculada pela API a partir do volume de trabalho." };
+const pill = c => `<span class="tag ${c}">${c}</span>`;
 
 VIEWS = {};
 VIEWS.equipment = async () => {
-  const fed = S.p.operation_mode === "fed_batch", eqs = await api("/api/equipment");
+  const fed = S.p.operation_mode === "fed_batch", eqs = await api("/api/equipment").catch(() => []);
   const rows = DIMS.map(([g, ks]) => `<tr class="grp"><td colspan="4">${g}</td></tr>` + ks.map(([k, l, sc, u]) => {
-    const dis = (k === "HL" && fed) || (k === "C2" && S.p.n_impellers == 1) || (k === "disc_diameter_mm" || k === "disc_thickness_mm") && S.p.impeller_type !== "rushton" || (k.startsWith("sparger") ? false : false);
+    const dis = (k === "HL" && fed) || (k === "C2" && S.p.n_impellers == 1) || ((k === "disc_diameter_mm" || k === "disc_thickness_mm") && S.p.impeller_type !== "rushton");
     const st = (S.p.geom_status || {})[k] || S.meta.geom_status[k];
-    return `<tr><td>${l}${k === "HL" && fed ? ' <span class="conf">(derivada de V0/Vf)</span>' : ""}</td><td><input type="number" data-k="${k}" data-sc="${sc}" value="${+(S.p[k] * sc).toPrecision(7)}" step="any" ${dis ? "disabled" : ""} style="width:100px"></td><td class="u">${u}</td>
-      <td><select class="status-sel" data-status="${k}">${["informada", "estimada", "assumida"].map(x => `<option ${st === x ? "selected" : ""}>${x}</option>`).join("")}</select></td></tr>`;
+    return `<tr><td>${l}${k === "HL" && fed ? ' <span class="conf">(derivada de V0/Vf)</span>' : ""}</td><td><input type="number" data-k="${k}" data-sc="${sc}" value="${+(S.p[k] * sc).toPrecision(7)}" step="any" ${dis ? "disabled" : ""} style="width:110px"></td><td class="u">${u}</td>
+      <td><select class="status-sel" data-status="${k}" aria-label="procedência de ${l}">${["informada", "estimada", "assumida"].map(x => `<option ${st === x ? "selected" : ""}>${x}</option>`).join("")}</select></td></tr>`;
   }).join("")).join("");
-  $("#main").innerHTML = `<div class="page"><h2>Equipamento</h2><p class="lede">Construtor paramétrico do vaso e dos internos. Cada dimensão carrega sua procedência — <b>informada</b> (dado do equipamento), <b>estimada</b> ou <b>assumida</b> (proporção típica) — e acompanha todos os resultados.</p>
-  <div class="cols c-side"><div>
-    ${panel("Biblioteca", `<div class="row"><select id="eqsel" style="flex:1">${eqs.map(e => `<option ${e.name === S.eqName ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select><button class="btn" id="eqload">Carregar</button></div>
-      <div class="row" style="margin-top:8px"><input type="text" id="eqname" placeholder="nome da configuração" style="flex:1;font-family:var(--sans)"><button class="btn" id="eqsave">Salvar</button><button class="btn" id="eqdel">Excluir</button></div>`)}
-    ${panel("Configuração dos internos", `<div class="form">${select("n_impellers", "Impelidores", [[1, "1"], [2, "2"]], { type: "int" })}${select("impeller_type", "Tipo", [["rushton", "Rushton"], ["pitched_blade", "Pás inclinadas 45°"]])}
-      ${select("n_blades", "Pás por impelidor", [3, 4, 6, 8].map(v => [v, v]), { type: "int" })}${select("n_baffles", "Chicanas", [[0, "0 (sem)"], [3, "3"], [4, "4"]], { type: "int" })}</div>`)}
-    ${panelFlush("Dimensões e procedência", `<table class="t"><tbody>${rows}</tbody></table>`, "mm")}
-  </div><div>
-    ${panel("Corte meridional e planta", `<div class="row" style="align-items:flex-start;flex-wrap:nowrap"><div id="elev" style="flex:1;min-width:0"></div><div id="plan" style="width:150px;flex:none"></div></div><p class="note">Tracejado: nível final do fed-batch. Anel do aspersor sólido apenas no modo bifásico.</p>`)}
-    ${panelFlush("Alturas e volumes", `<div id="vols"></div>`, "separados e conferidos")}
+  const partBtn = n => `<button type="button" data-part="${n}" aria-pressed="${S.sel === n}">${Icons(PART_ICON[n], 16)}${PART_LABEL[n]}</button>`;
+  $("#main").innerHTML = `<div class="page"><h2>Biorreator de bancada</h2><p class="lede">Selecione um componente no modelo ou na lista para editar seus parâmetros. O nível de líquido segue o volume de trabalho calculado pela geometria; tudo o que aparece vem da mesma configuração usada nos cálculos.</p>
+  <div class="eq"><div>
+    <div class="viewer" id="viewer">
+      <div class="gl" id="gl" tabindex="0" role="application" aria-label="Modelo tridimensional do biorreator. Setas giram a vista; use a lista de componentes para selecionar."></div>
+      <div class="ov tl"><span class="badge-sci" id="vizbadge">${Icons("info", 14)}Pré-visualização ilustrativa. O movimento do fluido não é CFD</span></div>
+      <div class="ov tr">${fed ? `<div class="seg" data-seg="fedbatch_state" role="group" aria-label="Estado exibido">${[["t0", "Início (V0)"], ["tf", "Fim (Vf)"]].map(([v, t]) => `<button data-v="${v}" class="${S.p.fedbatch_state === v ? "on" : ""}">${t}</button>`).join("")}</div>` : ""}
+        <button class="iconbtn hud" id="vz-left" type="button" aria-label="Girar vista para a esquerda" title="Girar para a esquerda"><span style="display:inline-grid;transform:scaleX(-1)">${Icons("chevron-right", 20)}</span></button>
+        <button class="iconbtn hud" id="vz-right" type="button" aria-label="Girar vista para a direita" title="Girar para a direita">${Icons("chevron-right", 20)}</button>
+        <button class="iconbtn hud" id="vz-reset" type="button" aria-label="Reiniciar câmera" title="Reiniciar câmera">${Icons("rotate-ccw", 20)}</button>
+        <button class="iconbtn hud" id="vz-circ" type="button" aria-pressed="true" aria-label="Circulação ilustrativa" title="Circulação ilustrativa (ligar ou desligar)">${Icons("droplets", 20)}</button></div>
+      <div class="ov bl"><div class="parts" role="group" aria-label="Componentes">${Object.keys(PART_LABEL).map(partBtn).join("")}</div>
+        <div class="hud controls">
+          <div class="ctl"><label for="c-vol"><span id="c-vol-l">${fed ? (S.p.fedbatch_state === "tf" ? "Volume final Vf" : "Volume inicial V0") : "Volume de trabalho"}</span><span class="mono">L</span></label>
+            <div class="pair"><input type="range" id="c-vol" min="0.1" max="2.4" step="0.01" aria-label="Volume em litros"><input type="number" id="c-voln" step="0.01" min="0.05" aria-label="Volume em litros (valor)"></div>
+            <div class="volbar" aria-hidden="true"><i id="vb-work"></i></div><div class="sub" id="c-volsub">–</div></div>
+          <div class="ctl"><label for="c-rpm"><span>Agitação</span><span class="mono">rpm</span></label><div class="pair"><input type="range" id="c-rpm" min="0" max="1500" step="10" aria-label="Agitação em rpm"><input type="number" id="c-rpmn" data-k="RPM" step="10" min="1" aria-label="Agitação em rpm (valor)"></div><div class="sub" id="c-rpmsub">–</div></div>
+          <div class="ctl"><label for="c-vvm"><span>Aeração</span><span class="mono">vvm</span></label><div class="pair"><input type="range" id="c-vvm" min="0" max="2" step="0.05" aria-label="Aeração em vvm"><input type="number" id="c-vvmn" data-k="vvm" step="0.05" min="0" aria-label="Aeração em vvm (valor)"></div><div class="sub" id="c-vvmsub">–</div></div>
+        </div></div>
+    </div>
+    <p class="note">Arraste para girar a vista, role para aproximar. Sensores não são modelados nesta versão (sem dados de engenharia para representá-los).</p>
+  </div>
+  <aside class="side">
+    <section class="panel ctx" id="ctx" aria-live="polite"></section>
+    <section class="panel"><header><h3>Volumes</h3><span class="meta">calculados pela geometria</span></header><div class="body flush" id="vols"></div></section>
     <div id="geomerr"></div>
-  </div></div></div>`;
-  $("#eqload").onclick = () => { const e = eqs.find(x => x.name === $("#eqsel").value); S.p = { ...S.meta.defaults, ...e.params }; S.eqName = e.name; save(); go("equipment"); renderTop(); };
-  $("#eqsave").onclick = async () => { const n = $("#eqname").value.trim(); if (!n) return; await api("/api/equipment", { name: n, params: S.p, description: "" }); S.eqName = n; go("equipment"); renderTop(); };
-  $("#eqdel").onclick = async () => { await api("/api/equipment?name=" + encodeURIComponent($("#eqsel").value), null, "DELETE"); go("equipment"); };
-  updateEquipment();
+  </aside></div>
+  <details class="adv"><summary>${Icons("chevron-right", 16)}Todas as dimensões, procedência e biblioteca</summary>
+    <div class="cols c-side" style="margin-top:12px"><div>
+      ${panel("Biblioteca", `<div class="row"><select id="eqsel" style="flex:1" aria-label="Configuração salva">${eqs.map(e => `<option ${e.name === S.eqName ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select><button class="btn" id="eqload" type="button">Carregar</button></div>
+        <div class="row" style="margin-top:8px"><input type="text" id="eqname" placeholder="nome da configuração…" style="flex:1;font-family:var(--sans)"><button class="btn" id="eqsave" type="button">Salvar</button><button class="btn" id="eqdel" type="button">Excluir</button></div>`)}
+      ${panel("Esquema 2D", `<div class="row" style="align-items:flex-start;flex-wrap:nowrap"><div id="elev" style="flex:1;min-width:0"></div><div id="plan" style="width:150px;flex:none"></div></div><p class="note">Tracejado: nível final do fed-batch. Anel do aspersor sólido apenas no modo bifásico.</p>`)}
+    </div><div>${panelFlush("Dimensões e procedência", `<table class="t"><tbody>${rows}</tbody></table>`, "informada · estimada · assumida")}</div></div></details></div>`;
+  $("#eqload").onclick = () => { const e = eqs.find(x => x.name === $("#eqsel").value); S.p = { ...S.meta.defaults, ...e.params }; S.eqName = e.name; save(); go("equipment"); };
+  $("#eqsave").onclick = async () => { const n = $("#eqname").value.trim(); if (!n) return; await api("/api/equipment", { name: n, params: S.p, description: "" }); S.eqName = n; go("equipment"); };
+  $("#eqdel").onclick = async () => { if (!confirm("Excluir a configuração selecionada?")) return; await api("/api/equipment?name=" + encodeURIComponent($("#eqsel").value), null, "DELETE"); go("equipment"); };
+  wireViewer(); await mountViewer(); renderCtx(); updateEquipment();
 };
-async function updateEquipment() {
-  const sk = Charts.schematic(effective());
-  if ($("#elev")) { $("#elev").innerHTML = sk.elevation; $("#plan").innerHTML = sk.plan; }
-  let g; try { g = await api("/api/geometry", S.p); } catch (e) { if ($("#geomerr")) $("#geomerr").innerHTML = `<div class="alert fail"><b>Entrada inválida (rejeitada pela API).</b> ${esc(e.message)}</div>`; if ($("#vols")) $("#vols").innerHTML = ""; return; }
-  if (!$("#vols")) return;
-  const r = g.report, row = (l, v, u, n = "") => `<tr><td>${l}</td><td class="n">${v}</td><td class="u">${u}</td><td class="conf">${n}</td></tr>`;
-  $("#vols").innerHTML = `<table class="t"><tbody>${row("Altura interna do vaso", fmt(r.H_vessel_mm, 4), "mm")}${row("Altura de líquido (HL)", fmt(r.HL_mm, 4), "mm", `${fmt(r.fill_pct, 3)} % do vaso`)}
-    ${row("Volume geométrico do vaso", fmt(r.V_vessel_L, 4), "L")}${row("Volume geométrico do líquido", fmt(r.V_liquid_geom_L, 4), "L", "π/4·Dt²·HL")}${row("Volume deslocado pelos internos", fmt(r.V_internals_L * 1e3, 3), "mL", "eixo, discos, pás, chicanas")}
-    ${row("<b>Volume de trabalho</b>", "<b>" + fmt(r.V_working_L, 4) + "</b>", "L", "usado em P/V, θ e kLa")}</tbody></table>`;
-  const sev = (m, cls, lab) => `<div class="alert ${cls}"><b>${lab}${m.state ? ` · ${m.state}` : ""}.</b> ${esc(m.message)}</div>`;
-  const sts = Object.entries(g.operational_states || {});
-  $("#geomerr").innerHTML = g.blocking.map(m => sev(m, "fail", "Bloqueante")).join("") + g.warnings.map(m => sev(m, "", "Aviso")).join("") + g.info.map(m => sev(m, "info", "Nota")).join("") +
-    (sts.length > 1 ? `<table class="t" style="margin-bottom:14px"><thead><tr><th>Estado</th><th class="n">V [L]</th><th class="n">HL [mm]</th><th class="n">V trabalho [L]</th><th class="n">enchimento [%]</th></tr></thead><tbody>${sts.map(([k, v]) => `<tr><td>${k}</td><td class="n">${fmt(v.V_L, 4)}</td><td class="n">${fmt(v.HL_mm, 4)}</td><td class="n">${fmt(v.report.V_working_L, 4)}</td><td class="n">${fmt(v.report.fill_pct, 3)}</td></tr>`).join("")}</tbody></table>` : "") +
-    (g.ratios ? `<div class="alert info"><b>Razões:</b> Di/Dt = ${fmt(g.ratios.Di_Dt, 3)} · HL/Dt = ${fmt(g.ratios.HL_Dt, 3)} · C1/Dt = ${fmt(g.ratios.C1_Dt, 3)}${S.p.n_impellers == 2 ? ` · S/Di = ${fmt(g.ratios.S_Di, 3)}` : ""}</div>` : "");
+
+/* componentes: lista (teclado), seleção e painel contextual */
+function selectPart(p, fromViewer) {
+  S.sel = p; $$(".parts button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.part === p)));
+  if (S.v3d && !fromViewer) S.v3d.select(p); renderCtx();
+}
+function renderCtx() {
+  const c = $("#ctx"); if (!c) return; const p = S.sel;
+  if (!p) { c.innerHTML = `<header><h3>Componente</h3></header><div class="body"><p class="empty-ctx">Selecione um componente no modelo 3D ou na lista para ver e editar seus parâmetros.</p></div>`; return; }
+  c.innerHTML = `<header><h3>${Icons(PART_ICON[p], 18)}${PART_LABEL[p]}</h3><button class="iconbtn" id="ctxx" type="button" aria-label="Limpar seleção">${Icons("x", 18)}</button></header>
+    <div class="body">${p === "liquid" ? `<div id="liqinfo"></div>` : `<div class="form">${ctxFields[p]()}</div>`}<div id="ctxissues"></div><p class="note">${PART_NOTE[p]}</p></div>`;
+  $("#ctxx").onclick = () => selectPart(null); paintIssues(); if (p === "liquid") paintLiquid();
+}
+function paintLiquid() {
+  const t = S.thermo, r = S.geom?.report, el = $("#liqinfo"); if (!el) return;
+  el.innerHTML = `<table class="t"><tbody>${r ? `<tr><td>Volume de trabalho</td><td class="n">${fmt(r.V_working_L, 4)}</td><td class="u">L</td></tr><tr><td>Altura de líquido</td><td class="n">${fmt(r.HL_mm, 4)}</td><td class="u">mm</td></tr>` : ""}
+    ${t ? `<tr><td>Densidade</td><td class="n">${fmt(t.rho, 4)}</td><td class="u">kg/m³</td></tr><tr><td>Viscosidade</td><td class="n">${fmt(t.mu_cP, 3)}</td><td class="u">cP</td></tr>` : ""}</tbody></table><p class="note"><a href="#medium" data-go="medium">Editar meio e operação</a></p>`;
+  $$("[data-go]", el).forEach(a => a.onclick = ev => { ev.preventDefault(); go(a.dataset.go); });
+}
+function partStatus() {
+  const st = {}; (S.geom?.blocking || []).forEach(m => { const p = CODE_PART[m.code]; if (p) st[p] = "invalid"; }); return st;
+}
+function paintIssues() {
+  const g = S.geom, box = $("#ctxissues"); if (!box || !g) return;
+  const mine = [...g.blocking, ...g.warnings].filter(m => CODE_PART[m.code] === S.sel);
+  box.innerHTML = mine.map(m => `<div class="issue ${m.severity === "BLOCKING" ? "fail" : "warn"}">${Icons("triangle-alert", 16)}<span><b>${m.severity === "BLOCKING" ? "Bloqueante" : "Aviso"}.</b> ${esc(m.message)}</span></div>`).join("");
+}
+function paintParts() {
+  const st = partStatus(); $$(".parts button").forEach(b => { const bad = st[b.dataset.part] === "invalid"; if (bad) b.dataset.state = "invalid"; else delete b.dataset.state;
+    b.querySelector(".mark")?.remove(); if (bad) b.insertAdjacentHTML("beforeend", `<span class="mark" aria-label="inválido"> inválido</span>`); });
+}
+
+async function mountViewer() {
+  const host = $("#gl"); if (!host) return;
+  try { const mod = await import("./bioreactor3d.js"); S.v3d = await mod.mount(host, { onSelect: (p, user) => { if (user || p !== S.sel) selectPart(p, true); } }); }
+  catch (e) { console.warn("3D indisponível:", e.message); S.v3d = null; }
+  if (S.v3d) { S.v3d.setTheme(theme()); S.v3d.select(S.sel); }
+  else { const sk = Charts.schematic({ ...S.p }); host.removeAttribute("role"); host.innerHTML = `<div class="fallback2d"><div id="elev2">${sk.elevation}</div><div>${sk.plan}</div></div>`; $("#vizbadge").innerHTML = `${Icons("info", 14)}WebGL indisponível: esquema 2D no lugar do modelo 3D`; }
+}
+function wireViewer() {
+  $$(".parts button").forEach(b => b.onclick = () => selectPart(S.sel === b.dataset.part ? null : b.dataset.part));
+  $("#vz-reset").onclick = () => S.v3d?.resetCamera(); $("#vz-left").onclick = () => S.v3d?.orbit(-.35); $("#vz-right").onclick = () => S.v3d?.orbit(.35);
+  $("#vz-circ").onclick = e => { const on = e.currentTarget.getAttribute("aria-pressed") !== "true"; e.currentTarget.setAttribute("aria-pressed", String(on)); e.currentTarget.style.color = on ? "" : "var(--fg-2)"; S.v3d?.setOptions({ circulation: on }); };
+  $("#gl").addEventListener("keydown", e => { if (e.key === "ArrowLeft") { S.v3d?.orbit(-.2); e.preventDefault(); } else if (e.key === "ArrowRight") { S.v3d?.orbit(.2); e.preventDefault(); } else if (e.key === "Escape") selectPart(null); });
+  const fed = S.p.operation_mode === "fed_batch", vk = () => S.p.fedbatch_state === "tf" ? "Vf_L" : "V0_L";
+  const setVol = debounce(async v => {
+    if (!(v > 0)) return;
+    if (fed) { S.p[vk()] = v; save(); updateEquipment(); renderTop(); return; }
+    try { const r = await api("/api/volume", { params: S.p, V_working_L: v }); S.p.HL = r.HL; save(); updateEquipment(); renderTop(); }
+    catch (e) { $("#geomerr").innerHTML = `<div class="issue fail">${Icons("triangle-alert", 16)}<span><b>Volume rejeitado.</b> ${esc(e.message)}</span></div>`; }
+  }, 120);
+  const pair = (rng, num, k, sc = 1) => { const apply = v => { if (isNaN(v)) return; S.p[k] = v / sc; syncInputs(k, S.p[k]); if (k === "RPM" || k === "vvm") { onParams(k); paintState(); } };
+    $(rng).addEventListener("input", e => { $(num).value = e.target.value; apply(parseFloat(e.target.value)); });
+    $(num).addEventListener("input", e => { const v = parseFloat(e.target.value); if (!isNaN(v)) $(rng).value = v; }); };
+  pair("#c-rpm", "#c-rpmn", "RPM"); pair("#c-vvm", "#c-vvmn", "vvm");
+  $("#c-vol").addEventListener("input", e => { $("#c-voln").value = e.target.value; setVol(parseFloat(e.target.value)); });
+  $("#c-voln").addEventListener("input", e => { const v = parseFloat(e.target.value); if (v > 0) { $("#c-vol").value = Math.min(v, +$("#c-vol").max); setVol(v); } });
+}
+function paintState() {
+  if (S.v3d && S.geom) S.v3d.setState({ p: S.p, HL: S.geom.report.HL_mm * 1e-3, rpm: S.p.RPM, vvm: S.p.vvm, status: partStatus() });
+  const rs = $("#c-rpmsub"), vs = $("#c-vvmsub"); if (rs && S.thermo) rs.textContent = `Re = ${fmt(S.thermo.Re, 4)} · ponta ${fmt(S.thermo.v_tip, 3)} m/s`;
+  if (vs) vs.textContent = S.p.physics_mode === "two_phase" ? "aspersor ativo (bifásico)" : S.p.vvm > 0 ? "bolhas ilustrativas; no CFD o aspersor só atua no modo bifásico" : "sem aeração";
 }
 /** estado efetivamente simulado (fed-batch: HL do estágio selecionado) para o croqui */
 function effective() { return { ...S.p }; }
+async function updateEquipment(rerender) {
+  let g;
+  try { g = S.geom = await api("/api/geometry", S.p); } catch (e) { S.geom = null; if ($("#geomerr")) $("#geomerr").innerHTML = `<div class="issue fail">${Icons("triangle-alert", 16)}<span><b>Entrada inválida (rejeitada pela API).</b> ${esc(e.message)}</span></div>`; if ($("#vols")) $("#vols").innerHTML = ""; return; }
+  if (!$("#vols")) return;
+  S.thermo = await api("/api/thermo", S.p).catch(() => S.thermo);
+  if (!$("#vols")) return;                                   // navegou para outra vista durante a requisição
+  const r = g.report, fed = S.p.operation_mode === "fed_batch", cap = r.V_vessel_L, head = r.V_vessel_L - r.V_liquid_geom_L;
+  const rng = $("#c-vol"), num = $("#c-voln"); if (rng) { rng.max = (Math.ceil(cap * 20) / 20).toFixed(2); const vv = fed ? (S.p.fedbatch_state === "tf" ? S.p.Vf_L : S.p.V0_L) : r.V_working_L;
+    if (document.activeElement !== num) num.value = +(+vv).toPrecision(5); if (document.activeElement !== rng) rng.value = vv; $("#vb-work").style.width = Math.min(100, 100 * r.V_working_L / cap) + "%";
+    $("#c-volsub").textContent = `trabalho ${fmt(r.V_working_L, 4)} L · capacidade ${fmt(cap, 4)} L · headspace ${fmt(Math.max(head, 0), 3)} L`; }
+  const rp = $("#c-rpm"), vp = $("#c-vvm"); if (rp && document.activeElement !== rp) { rp.value = S.p.RPM; $("#c-rpmn").value = S.p.RPM; } if (vp && document.activeElement !== vp) { vp.value = S.p.vvm; $("#c-vvmn").value = S.p.vvm; }
+  const row = (l, v, u, n = "") => `<tr><td>${l}${n ? `<small>${n}</small>` : ""}</td><td class="n">${v}</td><td class="u">${u}</td></tr>`;
+  $("#vols").innerHTML = `<table class="t"><tbody>${row("Altura interna do vaso", fmt(r.H_vessel_mm, 4), "mm")}${row("Altura de líquido (HL)", fmt(r.HL_mm, 4), "mm", `${fmt(r.fill_pct, 3)} % do vaso`)}
+    ${row("Capacidade do vaso", fmt(cap, 4), "L", "geométrica")}${row("Volume deslocado pelos internos", fmt(r.V_internals_L * 1e3, 3), "mL", "eixo, discos, pás, chicanas")}${row("Headspace", fmt(Math.max(head, 0), 3), "L", "acima do líquido")}
+    ${row("<b>Volume de trabalho</b>", "<b>" + fmt(r.V_working_L, 4) + "</b>", "L", "usado em P/V, θ e kLa")}</tbody></table>`;
+  const sev = (m, cls, lab, ic) => `<div class="issue ${cls}">${Icons(ic, 16)}<span><b>${lab}${m.state ? ` · ${m.state}` : ""}.</b> ${esc(m.message)}</span></div>`;
+  const sts = Object.entries(g.operational_states || {});
+  $("#geomerr").innerHTML = `<section class="panel"><header><h3>Validação da geometria</h3><span class="meta">${g.valid ? "sem bloqueios" : g.blocking.length + " bloqueio(s)"}</span></header><div class="body">` +
+    (g.valid && !g.warnings.length ? `<div class="issue info">${Icons("circle-check", 16)}<span>Geometria compatível com o modelo em todos os estados.</span></div>` : "") +
+    g.blocking.map(m => sev(m, "fail", "Bloqueante", "triangle-alert")).join("") + g.warnings.map(m => sev(m, "warn", "Aviso", "triangle-alert")).join("") + g.info.map(m => sev(m, "info", "Nota", "info")).join("") +
+    (sts.length > 1 ? `<table class="t" style="margin-top:8px"><thead><tr><th>Estado</th><th class="n">V [L]</th><th class="n">HL [mm]</th><th class="n">V trabalho [L]</th><th class="n">enchimento [%]</th></tr></thead><tbody>${sts.map(([k, v]) => `<tr><td>${k}</td><td class="n">${fmt(v.V_L, 4)}</td><td class="n">${fmt(v.HL_mm, 4)}</td><td class="n">${fmt(v.report.V_working_L, 4)}</td><td class="n">${fmt(v.report.fill_pct, 3)}</td></tr>`).join("")}</tbody></table>` : "") +
+    (g.ratios ? `<p class="note">Razões: Di/Dt = ${fmt(g.ratios.Di_Dt, 3)} · HL/Dt = ${fmt(g.ratios.HL_Dt, 3)} · C1/Dt = ${fmt(g.ratios.C1_Dt, 3)}${S.p.n_impellers == 2 ? ` · S/Di = ${fmt(g.ratios.S_Di, 3)}` : ""}</p>` : "") + `</div></section>`;
+  const sk = Charts.schematic(effective()); if ($("#elev")) { $("#elev").innerHTML = sk.elevation; $("#plan").innerHTML = sk.plan; }
+  if (!S.v3d && $("#elev2")) { $("#elev2").innerHTML = sk.elevation; }
+  paintParts(); paintIssues(); if (S.sel === "liquid") paintLiquid(); paintState();
+  if (rerender) renderCtx();
+}
 
 /* ------------------------------------------------------------------ M0 · meio & operação */
 VIEWS.medium = () => {
   const fed = S.p.operation_mode === "fed_batch", m = S.p.thermo_model, fields = S.meta.fields[m];
   const ui = k => { const [l, lo, hi, st] = S.meta.ui[k]; return field(k, l.replace(/\s*\[.*\]/, ""), { unit: (l.match(/\[(.*)\]/) || [])[1] || "", step: st, min: lo, max: hi }); };
-  $("#main").innerHTML = `<div class="page"><h2>Meio & operação</h2><p class="lede">Propriedades dependentes do estado do cultivo. O modelo usado, sua origem e a viscosidade aparente aplicada ao escoamento ficam registrados nos resultados.</p>
+  $("#main").innerHTML = `<div class="page"><h2>Meio e operação</h2><p class="lede">Propriedades dependentes do estado do cultivo. O modelo usado, sua origem e a viscosidade aparente aplicada ao escoamento ficam registrados nos resultados.</p>
   <div class="cols c2"><div>
     ${panel("Presets de cultivo · Komagataella phaffii", `<div class="row">${Object.keys(S.meta.presets).map((n, i) => `<button class="btn" data-preset="${esc(n)}">${esc(n.split(" (")[0])}</button>`).join("")}</div><p class="note">Cada preset ajusta regime, meio, composição e volumes. As propriedades físicas resultantes vêm do modelo termodinâmico — não de valores medidos.</p>`)}
     ${panel("Regime", `<div class="row sp">${seg("operation_mode", [["batch", "Batch"], ["fed_batch", "Fed-batch"]])}</div>
@@ -279,6 +429,15 @@ function resTab(R, r) {
   }
 }
 
+/* Visualização CFD: modo dedicado aos campos simulados (nunca à animação ilustrativa do configurador) */
+VIEWS.cfdviz = async () => {
+  $("#main").innerHTML = `<div class="page"><h2>Visualização CFD</h2><p class="lede">Campos do último resultado do OpenFOAM no plano meridional, com escala e unidade. Esta vista mostra somente dados simulados; a animação do configurador 3D é ilustrativa e não vem destes campos.</p><div id="cres"></div></div>`;
+  const r = await api("/api/results/latest", { params: S.p }).catch(() => ({})); S.lastResults = r;
+  if (!r.results) { $("#cres").innerHTML = panel("Campos simulados", `<div class="empty">Nenhuma simulação executada ainda.<br><a href="#cfd" id="togo">Configurar e executar no Motor CFD</a></div>`); $("#togo").onclick = e => { e.preventDefault(); go("cfd"); }; return; }
+  $("#cres").innerHTML = (r.stale ? `<div class="alert"><b>Resultados de outra configuração.</b> Os campos correspondem a ${esc(r.results.fluid)} · ${fmt(r.results.RPM, 4)} rpm.</div>` : "") + `<div id="rbody"></div>`;
+  S.tab = "fields"; resTab(r.results, r);
+};
+
 /* ------------------------------------------------------------------ M3 · predição */
 VIEWS.predict = () => {
   const V = S.pv ||= { variable: "RPM", lo: 300, hi: 1100 };
@@ -318,7 +477,7 @@ VIEWS.experimental = async () => {
   <div id="xcmp"></div></div></div>`;
   $("#xfile").onchange = e => { const f = e.target.files[0]; if (f) f.text().then(t => $("#xcsv").value = t); };
   $("#xsave").onclick = async () => { try { await api("/api/experimental/upload", { name: $("#xname").value, csv: $("#xcsv").value }); VIEWS.experimental(); } catch (e) { $("#xerr").innerHTML = `<div class="alert fail" style="margin-top:10px">${esc(e.message)}</div>`; } };
-  $$("[data-del]").forEach(b => b.onclick = async () => { await api("/api/experimental?id=" + b.dataset.del, null, "DELETE"); VIEWS.experimental(); });
+  $$("[data-del]").forEach(b => b.onclick = async () => { if (!confirm("Remover esta campanha?")) return; await api("/api/experimental?id=" + b.dataset.del, null, "DELETE"); VIEWS.experimental(); });
   if (!sets.length) return;
   const c = await api("/api/experimental/compare", { params: S.p, calib: S.useCalib ? S.calib : null }).catch(e => null); if (!c) return;
   $("#xcmp").innerHTML = panelFlush("Modelo × experimento", `<table class="t"><thead><tr><th>Grandeza</th><th class="n">n</th><th class="n">Viés [%]</th><th class="n">MAPE [%]</th><th class="n">IC95 viés</th></tr></thead><tbody>${Object.entries(c.metrics).map(([k, m]) => `<tr><td>${k}</td><td class="n">${m.n}</td><td class="n">${fmt(m.bias_pct, 3)}</td><td class="n">${fmt(m.mape_pct, 3)}</td><td class="n">${m.ci95_pct == null ? "–" : "± " + fmt(m.ci95_pct, 2)}</td></tr>`).join("")}</tbody></table>`, S.useCalib ? "com calibração" : "nível 2") +
@@ -341,7 +500,7 @@ VIEWS.twin = async () => {
   $("#main").innerHTML = `<div class="page"><h2>Processo dinâmico</h2><p class="lede">Trajetória do cultivo. Os pontos-chave descrevem o estado (biomassa, T, rotação, aeração); o <b>volume e os substratos</b> podem vir de um perfil de alimentação com balanço de massa. Cada instante recalcula propriedades e hidrodinâmica e é validado (geometria e faixa das correlações); nenhum ponto é descartado.</p>
   ${panel("Pontos-chave", `<table class="t"><thead><tr>${cols.map(c => `<th class="n">${c[1]}</th>`).join("")}<th></th></tr></thead><tbody>${T.frames.map((f, i) => `<tr>${cols.map(([k]) => `<td class="n"><input type="number" data-fi="${i}" data-fk="${k}" value="${f[k]}" step="any" style="width:78px"></td>`).join("")}<td>${T.frames.length > 2 ? `<button class="btn sm" data-rm="${i}">×</button>` : ""}</td></tr>`).join("")}</tbody></table>
     <div class="row" style="margin-top:12px"><button class="btn sm" id="addf">Adicionar ponto</button></div>`)}
-  ${panel("Alimentação (balanço de massa)", `<label class="f" style="flex-direction:row;gap:8px;align-items:center"><input type="checkbox" id="usef" ${T.useFeed ? "checked" : ""}><span>Calcular V(t) e substratos pelo balanço dV/dt = ΣF, d(SV)/dt = ΣF·Sf − qS·X·V (senão: V interpolado dos pontos-chave)</span></label>
+  ${panel("Alimentação (balanço de massa)", `<label class="check"><input type="checkbox" id="usef" ${T.useFeed ? "checked" : ""}><span>Calcular V(t) e substratos pelo balanço dV/dt = ΣF, d(SV)/dt = ΣF·Sf − qS·X·V (senão: V interpolado dos pontos-chave)</span></label>
     <div class="form" style="margin-top:12px"><label class="f"><span>Substrato</span><select id="fsub">${(S.bio.substrates || []).map(x => opt(x, x, F.substrate)).join("")}</select></label>
     <label class="f"><span>Estratégia</span><select id="fstr">${opt("constant", "constante", F.strategy)}${opt("ramp", "rampa (F0 + a·t)", F.strategy)}${opt("exp", "exponencial (F0·e^{k t})", F.strategy)}${opt("pulses", "pulsos (eventos)", F.strategy)}</select></label>
     <label class="f"><span>F0<em>mL/h</em></span><input type="number" id="ff0" value="${F.F0}" step="any"></label>
@@ -407,6 +566,7 @@ VIEWS.trace = async () => {
   S.meta = await api("/api/meta");
   S.p = { ...S.meta.defaults, ...JSON.parse(localStorage.getItem("bhip.params") || "{}") };
   S.eqName = "Biostat B 2 L — 2× Rushton (padrão)";
+  const h = location.hash.slice(1); if (h && VIEWS[h]) S.view = h;
   renderRail(); renderTop(); VIEWS[S.view]();
   setInterval(() => { if (S.job && S.job.state === "running" && S.view !== "cfd") api("/api/jobs/" + S.job.id).then(j => { S.job = j; renderTop(); }); }, 3000);
 })();
