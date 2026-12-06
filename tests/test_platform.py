@@ -163,7 +163,7 @@ def test_experimental_parse_metrics_and_calibration():
 
 
 def test_trajectory_oxygen_balance_and_volume_growth():
-    p = P(operation_mode="fed_batch", V0_L=1.2, Vf_L=1.9, biomass_gL=40.0, biomass_gL_f=100.0, methanol_wt=0.5, methanol_wt_f=1.0, T_C=28.0)
+    p = P(thermo_model="bmgy_bmmy_medium", operation_mode="fed_batch", n_impellers=1, V0_L=1.2, Vf_L=1.9, biomass_gL=40.0, biomass_gL_f=100.0, methanol_wt=0.5, methanol_wt_f=1.0, T_C=28.0)
     r = trajectory.evaluate(p, n=6)
     rows = r["rows"]
     assert rows[0]["V_L"] == pytest.approx(1.2) and rows[-1]["V_L"] == pytest.approx(1.9)

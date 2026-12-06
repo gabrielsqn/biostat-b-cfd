@@ -2,6 +2,7 @@
 const Charts = (() => {
   const NS = "http://www.w3.org/2000/svg";
   const PAL = ["#0b5d73", "#b4531b", "#2c6e4d", "#5b6670", "#8a6d1b"];
+  let UID = 0;
   const tip = () => document.getElementById("tip");
   const fmt = (v, d = 3) => (v === null || v === undefined || !isFinite(v)) ? "–" : (Math.abs(v) >= 1e5 || (Math.abs(v) < 1e-2 && v !== 0)) ? v.toExponential(d - 1).replace(/\.?0+e/, "e").replace("e+", "e") : (+v.toPrecision(d)).toString();
 
@@ -19,11 +20,15 @@ const Charts = (() => {
 
   /** opts: series[{name,x,y,color?,dash?,marker?}], xLabel, yLabel, logY, logX, height, yMin, yMax */
   function line(el, o) {
-    const W = 640, H = o.height || 260, m = { l: 62, r: 16, t: 12, b: 42 };
-    const S = o.series.filter(s => s.x.length);
-    if (!S.length) { el.innerHTML = '<div class="empty">sem dados</div>'; return; }
-    const ok = (v, lg) => v !== null && isFinite(v) && (!lg || v > 0);
-    const xs = S.flatMap(s => s.x.filter(v => ok(v, o.logX))), ys = S.flatMap(s => s.y.filter(v => ok(v, o.logY)));
+    const W = 640, H = o.height || 260, m = { l: 62, r: 16, t: 12, b: 42 }, uid = ++UID;
+    const ok = (v, lg) => v !== null && v !== undefined && Number.isFinite(v) && (!lg || v > 0);
+    const bad = o.series.find(s => s.x.length !== s.y.length);
+    if (bad) { el.innerHTML = `<div class="empty">série "${bad.name || ""}" inválida: x e y com comprimentos diferentes (${bad.x.length} × ${bad.y.length})</div>`; return; }
+    // pares (x,y) filtrados em conjunto; pontos invalidos viram LACUNA (null) para nao ligar artificialmente vizinhos validos
+    const S = o.series.map(s => ({ ...s, pairs: s.x.map((x, i) => [x, s.y[i]]) })).filter(s => s.pairs.length);
+    const valid = s => s.pairs.filter(([x, y]) => ok(x, o.logX) && ok(y, o.logY));
+    if (!S.some(s => valid(s).length)) { el.innerHTML = '<div class="empty">Sem dados válidos</div>'; return; }
+    const xs = S.flatMap(s => valid(s).map(p => p[0])), ys = S.flatMap(s => valid(s).map(p => p[1]));
     let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = o.yMin ?? Math.min(...ys), y1 = o.yMax ?? Math.max(...ys);
     if (x0 === x1) { x0 -= 1; x1 += 1; }
     if (y0 === y1) { y0 *= 0.9; y1 = y1 * 1.1 + 1e-9; }
@@ -36,12 +41,18 @@ const Charts = (() => {
     g += ty.map(v => `<text x="${m.l - 7}" y="${sy(v) + 3.5}" text-anchor="end">${fmt(v, 3)}</text>`).join("");
     g += tx.map(v => `<line x1="${sx(v)}" x2="${sx(v)}" y1="${H - m.b}" y2="${H - m.b + 4}"/><text x="${sx(v)}" y="${H - m.b + 16}" text-anchor="middle">${fmt(v, 3)}</text>`).join("");
     g += `<path d="M${m.l} ${m.t}V${H - m.b}H${W - m.r}"/></g>`;
+    g = `<defs><clipPath id="cp${uid}"><rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}"/></clipPath></defs>` + g + `<g clip-path="url(#cp${uid})">`;
     S.forEach((s, i) => {
-      const c = s.color || PAL[i % PAL.length], pts = s.x.map((x, k) => [x, s.y[k]]).filter(([x, y]) => ok(x, o.logX) && ok(y, o.logY));
+      const c = s.color || PAL[i % PAL.length], pts = valid(s);
       if (s.scatter) { g += pts.map(([x, y]) => `<circle cx="${sx(x).toFixed(1)}" cy="${sy(y).toFixed(1)}" r="${s.r || 2.4}" fill="${c}" opacity="${s.opacity || .8}"/>`).join(""); return; }
-      g += `<polyline fill="none" stroke="${c}" stroke-width="1.8" ${s.dash ? 'stroke-dasharray="5 3"' : ""} points="${pts.map(([x, y]) => sx(x).toFixed(1) + "," + sy(y).toFixed(1)).join(" ")}"/>`;
+      const segs = []; let cur = [];                                               // segmentos contiguos: lacunas quebram a linha
+      s.pairs.forEach(([x, y]) => { if (ok(x, o.logX) && ok(y, o.logY)) cur.push([x, y]); else if (cur.length) { segs.push(cur); cur = []; } });
+      if (cur.length) segs.push(cur);
+      segs.forEach(sg => { g += `<polyline fill="none" stroke="${c}" stroke-width="1.8" ${s.dash ? 'stroke-dasharray="5 3"' : ""} points="${sg.map(([x, y]) => sx(x).toFixed(1) + "," + sy(y).toFixed(1)).join(" ")}"/>`; });
       if (s.marker !== false && pts.length <= 40) g += pts.map(([x, y]) => `<circle cx="${sx(x).toFixed(1)}" cy="${sy(y).toFixed(1)}" r="2.6" fill="#fff" stroke="${c}" stroke-width="1.5"/>`).join("");
     });
+    (o.marks || []).forEach(mk => { if (ok(mk.x, o.logX) && ok(mk.y, o.logY)) g += `<path d="M${sx(mk.x) - 4} ${sy(mk.y) - 4}l8 8m0 -8l-8 8" stroke="${mk.color || "#9b2c2c"}" stroke-width="1.6"><title>${mk.title || ""}</title></path>`; });
+    g += "</g>";
     if (o.xLabel) g += `<text class="lab" x="${(m.l + W - m.r) / 2}" y="${H - 5}" text-anchor="middle">${o.xLabel}</text>`;
     if (o.yLabel) g += `<text class="lab" transform="translate(13 ${(m.t + H - m.b) / 2}) rotate(-90)" text-anchor="middle">${o.yLabel}</text>`;
     g += `<line id="gd" y1="${m.t}" y2="${H - m.b}" stroke="#1a1e22" stroke-width="0.8" opacity="0"/><rect class="hit" x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent"/>`;
@@ -51,10 +62,14 @@ const Charts = (() => {
     const svg = el.querySelector("svg"), hit = svg.querySelector(".hit"), gd = svg.querySelector("#gd");
     hit.addEventListener("mousemove", e => {
       const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) / r.width * W;
-      let best = 0, bd = 1e99; S[0].x.forEach((x, k) => { if (ok(x, o.logX)) { const d = Math.abs(sx(x) - px); if (d < bd) { bd = d; best = k; } } });
-      gd.setAttribute("x1", sx(S[0].x[best])); gd.setAttribute("x2", sx(S[0].x[best])); gd.setAttribute("opacity", .5);
+      const near = ss => { let best = -1, bd = 1e99; ss.pairs.forEach(([x, y], k) => { if (ok(x, o.logX) && ok(y, o.logY)) { const d = Math.abs(sx(x) - px); if (d < bd) { bd = d; best = k; } } }); return best; };
+      const ref = S.find(ss => near(ss) >= 0); if (!ref) return;
+      const rx = ref.pairs[near(ref)][0];
+      gd.setAttribute("x1", sx(rx)); gd.setAttribute("x2", sx(rx)); gd.setAttribute("opacity", .5);
       const t = tip(); t.hidden = false; t.style.left = e.clientX + 14 + "px"; t.style.top = e.clientY + 12 + "px";
-      t.innerHTML = `${o.xLabel ? o.xLabel.split(" [")[0] : "x"} = ${fmt(S[0].x[best], 4)}<br>` + S.map((s, i) => `<span style="color:${i ? "#c9d1d8" : "#fff"}">${s.name}: ${fmt(s.y[best], 4)}</span>`).join("<br>");
+      // cada serie usa o SEU ponto mais proximo (nunca o indice da primeira serie); mostra o x proprio quando difere
+      t.innerHTML = `${o.xLabel ? o.xLabel.split(" [")[0] : "x"} ≈ ${fmt(rx, 4)}<br>` + S.map((ss, i) => { const k = near(ss); if (k < 0) return `<span style="color:#c9d1d8">${ss.name}: –</span>`;
+        const [x, y] = ss.pairs[k]; return `<span style="color:${i ? "#c9d1d8" : "#fff"}">${ss.name}: ${fmt(y, 4)}${ss.unit ? " " + ss.unit : ""}${Math.abs(x - rx) > 1e-9 ? ` (em ${fmt(x, 4)})` : ""}</span>`; }).join("<br>");
     });
     hit.addEventListener("mouseleave", () => { tip().hidden = true; gd.setAttribute("opacity", 0); });
   }

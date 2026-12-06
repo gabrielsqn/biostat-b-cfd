@@ -42,7 +42,8 @@ def _db():
     c.executescript("""
         CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, ts REAL, kind TEXT, label TEXT, inputs_hash TEXT,
                                         params TEXT, results TEXT, meta TEXT);
-        CREATE TABLE IF NOT EXISTS experiments(id TEXT PRIMARY KEY, ts REAL, name TEXT, equipment TEXT, rows TEXT);""")
+        CREATE TABLE IF NOT EXISTS experiments(id TEXT PRIMARY KEY, ts REAL, name TEXT, equipment TEXT, rows TEXT);
+        CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, ts REAL, state TEXT, body TEXT);""")
     return c
 
 
@@ -84,3 +85,23 @@ def experiments():
 def delete_experiment(eid):
     with _db() as c:
         c.execute("DELETE FROM experiments WHERE id=?", (eid,))
+
+
+# ---- jobs persistentes: o historico sobrevive a reinicios; 'running' orfao vira 'interrupted' ------------
+def job_save(job):
+    with _db() as c:
+        c.execute("INSERT OR REPLACE INTO jobs VALUES (?,?,?,?)", (job["id"], job["t0"], job["state"], json.dumps(job, default=str)))
+
+
+def jobs_load(limit=20):
+    with _db() as c:
+        return [json.loads(r[0]) for r in c.execute("SELECT body FROM jobs ORDER BY ts DESC LIMIT ?", (limit,))]
+
+
+def jobs_recover():
+    """Chamado na partida do servidor: jobs 'running' de um processo anterior nao existem mais."""
+    with _db() as c:
+        for (b,) in c.execute("SELECT body FROM jobs WHERE state='running'").fetchall():
+            j = json.loads(b)
+            j.update(state="interrupted", error="servidor reiniciado durante a execução", text="Interrompido")
+            c.execute("UPDATE jobs SET state=?, body=? WHERE id=?", ("interrupted", json.dumps(j), j["id"]))

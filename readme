@@ -6,7 +6,7 @@ trajetória dinâmica do cultivo. A interface é independente do motor de cálcu
 
     pip install -r requirements.txt
     python3 server.py              # http://127.0.0.1:8000   (API FastAPI + SPA em web/)
-    python3 -m pytest tests -q     # 41 testes, sem OpenFOAM
+    python3 -m pytest tests -q     # 73 testes, sem OpenFOAM
 
 ## Arquitetura
 
@@ -22,6 +22,23 @@ trajetória dinâmica do cultivo. A interface é independente do motor de cálcu
 
 Todo indicador carrega sua **origem**: `cfd` (campo resolvido), `derivado` (calculado do campo), `correlacao` (empírica),
 `analitico` (equação/balanço), `modelo` (termodinâmico). Resultados nunca são apresentados sem essa classificação.
+
+## Auditoria de revisores (rodada 2)
+
+| tema | implementação |
+|---|---|
+| Entradas | `validation.check_inputs`: tipo, finitude (NaN/Inf/null), faixas, inteiros e enumerações; 422 com todos os erros. `safe()` captura Value/Key/Type/ArithmeticError e rejeita saídas não finitas (`assert_finite`) |
+| Geometria | `validation.geometry_report`: BLOCKING/WARNING/INFO por estado (t0/tf do fed-batch); impelidor emerso, zona MRF, aspersor, volume; 85 % de enchimento é aviso (recomendação), HL > H_vaso bloqueia; CFD só inicia sem bloqueios em t0 e tf |
+| Alimentação | `feeding.py`: constante, rampa, exponencial, pulsos (eventos, degrau) e co-alimentação; dV/dt = ΣF, d(SV)/dt = ΣF·Sf − qS·X·V (RK4, verificado contra soluções analíticas) |
+| Trajetória | pontos-chave validados (≥ 2, tempos estritamente crescentes, faixas); cada instante com status ok / fora do domínio / geometria inválida / falha numérica — nenhum é descartado, gráficos mostram lacunas |
+| O₂ | `bioprocess.py`: registro de organismos/sistemas de expressão (parâmetros ASSUMIDOS, calibrar); qO₂ constante, experimental ou do registro; C* corrigido por T, pressão e fração de O₂ (sais/orgânicos não corrigidos, declarado) |
+| kLa | `validity`/`usable_for_optimization` por item; pontos fora da faixa são excluídos da otimização e da fronteira de Pareto (reportados); regime de coalescência informável (auto/coalescente/parcial/não coalescente) |
+| Reologia | K > 0, 0 < n ≤ 2, τ0 ≥ 0 validados no servidor; ks de Metzner–Otto marcado como estimativa característica |
+| Malha | verificação por Np, P/V, |U|, ε, γ̇, θ95, kLa; GCI (Roache) com ≥ 3 malhas |
+| Jobs | persistidos em SQLite; job `running` órfão vira `interrupted` ao reiniciar |
+| Gráficos | pares (x,y) filtrados em conjunto, mensagem “Sem dados válidos”, clipPath, tooltip por série, comprimentos diferentes rejeitados |
+
+Não implementado (declarado): CFD com reologia não newtoniana (só camada analítica), fila multiprocesso/PostgreSQL, diretório de caso por execução, cinética de crescimento, correção de C* por sais, histórico temporal do gêmeo digital.
 
 ## Mudanças de rigor (auditoria)
 

@@ -27,31 +27,46 @@ import surrogate
 import thermo
 import trajectory
 import twophase
+import validation
+import bioprocess
+import feeding
 from config import ROOT
 
 app = FastAPI(title="Biostat Hydrodynamic Intelligence Platform")
+
+
+@app.exception_handler(ArithmeticError)
+@app.exception_handler(ValueError)
+def _domain_error(request, exc):
+    """Qualquer erro de dominio numerico que escape de safe() vira 422 explicativo, nunca 500."""
+    return JSONResponse(status_code=422, content=dict(detail=f"{type(exc).__name__}: {exc}"))
 WEB = os.path.join(ROOT, "web")
-INTS = ("n_impellers", "n_blades", "n_baffles", "nproc", "cells_Dt", "endTime")
-STR = ("impeller_type", "thermo_model", "physics_mode", "drag_model", "operation_mode", "feed_point", "fedbatch_state", "rheology", "prop_source")
 
 
 def coerce(body):
-    p = {**cfg.DEFAULTS, **{k: v for k, v in (body or {}).items() if k in cfg.DEFAULTS}}
-    for k, v in list(p.items()):
-        if k in INTS:
-            p[k] = int(v)
-        elif k in STR or k == "geom_status":
-            pass
-        elif isinstance(v, (int, float)) and not isinstance(v, bool):
-            p[k] = float(v)
+    """Valida (tipos, finitude, faixas, enumeracoes) e devolve os parametros; levanta 422 com TODOS os erros."""
+    p, errs = validation.check_inputs(body)
+    if errs:
+        raise HTTPException(422, "; ".join(errs))
     return p
 
 
 def safe(fn):
+    """Executa um calculo: erros de dominio -> 422 (nunca 500) e saida recursivamente finita."""
     try:
-        return fn()
-    except (ValueError, KeyError) as e:
-        raise HTTPException(422, str(e))
+        return validation.assert_finite(fn())
+    except HTTPException:
+        raise
+    except (ValueError, KeyError, TypeError, ArithmeticError) as e:
+        raise HTTPException(422, f"{type(e).__name__}: {e}")
+
+
+def need_geometry(p):
+    """Pre-validacao geometrica bloqueante em todos os estados (t0/tf)."""
+    g = validation.geometry_report(p)
+    if not g["valid"]:
+        raise HTTPException(422, "; ".join(g["errors"]))
+    return g
 
 
 # ----------------------------------------------------------------------------- metadados
@@ -65,37 +80,69 @@ def meta():
 
 @app.post("/api/geometry")
 def geometry(body: dict = Body(...)):
-    p = cfg.state(coerce(body))
-    g = build_mesh.dims(p)
-    return dict(report=cfg.geom_report(p), errors=[e for e in cfg.validate(p) if "termodin" not in e], status=cfg.geom_status(p),
-                derived={k: v * 1e3 for k, v in g.items() if k not in ("h0",)}, ratios=dict(
-                    Di_Dt=p["Di"] / p["Dt"], HL_Dt=p["HL"] / p["Dt"], C1_Dt=p["C1"] / p["Dt"], S_Di=(p["C2"] - p["C1"]) / p["Di"]),
-                heights=cfg.impeller_heights(p))
+    """Valida ANTES de derivar: severidades (BLOCKING/WARNING/INFO) por estado operacional; so calcula razoes se a geometria for valida."""
+    raw = coerce(body)
+    rep = validation.geometry_report(raw)
+    out = dict(valid=rep["valid"], errors=rep["errors"], blocking=rep["blocking"], warnings=rep["warnings"], info=rep["info"],
+               operational_states=rep["states"], status=cfg.geom_status(raw), heights=cfg.impeller_heights(raw))
+    p = cfg.state(raw)
+    out["report"] = cfg.geom_report(p)
+    if rep["valid"]:
+        g = build_mesh.dims(p)
+        out["derived"] = {k: v * 1e3 for k, v in g.items() if k not in ("h0",)}
+        out["ratios"] = dict(Di_Dt=p["Di"] / p["Dt"], HL_Dt=p["HL"] / p["Dt"], C1_Dt=p["C1"] / p["Dt"], S_Di=(p["C2"] - p["C1"]) / p["Di"])
+    return safe(lambda: out)
 
 
 @app.post("/api/thermo")
 def thermo_(body: dict = Body(...)):
     p = coerce(body)
     d = safe(lambda: cfg.derived(p))
-    g = cfg.state(p)
-    mu_app = analytic.apparent_viscosity(p, analytic.KS[p["impeller_type"]] * d["N"])
-    return dict(rho=d["rho"], mu_cP=d["mu_cP"], nu=d["nu"], sigma=d["sigma"], summary=d["summary"], N=d["N"], v_tip=d["v_tip"], Re=d["Re"],
+    mu_app = safe(lambda: analytic.apparent_viscosity(p, analytic.KS[p["impeller_type"]] * d["N"]))
+    return safe(lambda: dict(rho=d["rho"], mu_cP=d["mu_cP"], nu=d["nu"], sigma=d["sigma"], summary=d["summary"], N=d["N"], v_tip=d["v_tip"], Re=d["Re"],
                 mu_app_cP=mu_app * 1e3, model=p["thermo_model"],
-                provenance=dict(modelo=p["thermo_model"], origem="modelo termodinâmico/correlação" if p["thermo_model"] != "manual" else "valor informado pelo usuário"))
+                provenance=dict(modelo=p["thermo_model"], origem="modelo termodinâmico/correlação" if p["thermo_model"] != "manual" else "valor informado pelo usuário")))
 
 
 @app.post("/api/analytic")
 def analytic_(body: dict = Body(...)):
     p = coerce(body.get("params"))
     level, calib = int(body.get("level", 2)), body.get("calib")
-    return safe(lambda: analytic.evaluate(cfg.state(p), level, calib))
+    g = need_geometry(p)
+    r = safe(lambda: analytic.evaluate(cfg.state(p), level, calib))
+    r["geometry_warnings"] = [m["message"] for m in g["warnings"]]
+    return r
 
 
 @app.post("/api/trajectory")
 def trajectory_(body: dict = Body(...)):
     p = coerce(body.get("params"))
-    return safe(lambda: trajectory.evaluate(p, body.get("frames"), int(body.get("n", 25)), float(body.get("qO2", 3.0)),
-                                            float(body.get("DO_pct", 30.0)), body.get("calib")))
+    feeds = body.get("feeds")
+    if feeds is not None and not isinstance(feeds, list):
+        raise HTTPException(422, "feeds: lista esperada")
+    try:
+        n, DO = int(body.get("n", 25)), float(body.get("DO_pct", 30.0))
+        qO2 = float(body.get("qO2", 3.0))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "n, DO_pct e qO2 devem ser numéricos")
+    if not (math.isfinite(qO2) and qO2 > 0):
+        raise HTTPException(422, "qO2 deve ser positivo e finito")
+    return safe(lambda: trajectory.evaluate(p, body.get("frames"), n, qO2, DO, body.get("calib"), feeds=feeds, qo2_cfg=body.get("qo2"),
+                                            medium=body.get("medium"), qS=body.get("qS"), y_O2=float(body.get("y_O2", 0.2095))))
+
+
+@app.post("/api/feeding")
+def feeding_(body: dict = Body(...)):
+    """Balanco de massa de alimentacao: V(t), substratos, massa alimentada; pulsos como degraus."""
+    p = coerce(body.get("params"))
+    feeds = body.get("feeds") or trajectory.default_feeds(p)
+    return safe(lambda: feeding.simulate(feeds, float(body.get("V0_L", p["V0_L"])), body.get("S0"), None, body.get("qS"),
+                                         float(body.get("t_end", 10.0)), int(body.get("n", 60)), Vmax_L=cfg.V_from_HL(p["Dt"], p["H_vessel_mm"] * 1e-3)))
+
+
+@app.get("/api/bioprocess")
+def bioprocess_():
+    return bioprocess.registry()
 
 
 @app.get("/api/trajectory/defaults")
@@ -129,6 +176,7 @@ def _job(kind, p, opts):
     jid = uuid.uuid4().hex[:8]
     job = dict(id=jid, kind=kind, state="running", progress=0.0, text="Iniciando", t0=time.time(), result=None, error=None)
     JOBS[jid] = job
+    store.job_save(job)
 
     def prog(f, t):
         job.update(progress=float(f), text=t)
@@ -149,6 +197,7 @@ def _job(kind, p, opts):
             job.update(state="error", error=str(e), trace=traceback.format_exc()[-1500:])
         finally:
             job["t1"] = time.time()
+            store.job_save(job)
             LOCK.release()
 
     threading.Thread(target=work, daemon=True).start()
@@ -159,7 +208,7 @@ def _job(kind, p, opts):
 def jobs_start(body: dict = Body(...)):
     p, kind = coerce(body.get("params")), body["kind"]
     states = [cfg.state(p, w) for w in ("t0", "tf")] if kind == "compare" else [cfg.state(p)]
-    errs = sorted({e for q in states for e in cfg.validate(q)})
+    errs = sorted({e for q in states for e in validation.blocking_errors(q)})
     if errs:
         raise HTTPException(422, "; ".join(errs))
     if kind == "compare" and p["operation_mode"] != "fed_batch":
@@ -171,7 +220,7 @@ def jobs_start(body: dict = Body(...)):
 
 @app.get("/api/jobs/{jid}")
 def jobs_get(jid: str):
-    j = JOBS.get(jid)
+    j = JOBS.get(jid) or next((x for x in store.jobs_load(200) if x["id"] == jid), None)
     if not j:
         raise HTTPException(404)
     log = ""
@@ -185,7 +234,9 @@ def jobs_get(jid: str):
 
 @app.get("/api/jobs")
 def jobs_list():
-    return sorted(JOBS.values(), key=lambda j: -j["t0"])[:20]
+    live = {j["id"]: j for j in store.jobs_load(50)}
+    live.update(JOBS)                                       # estado em memoria (mais recente) sobrepoe o persistido
+    return sorted(live.values(), key=lambda j: -j["t0"])[:20]
 
 
 # ----------------------------------------------------------------------------- resultados e rastreabilidade
@@ -295,14 +346,19 @@ def exp_compare(body: dict = Body(...)):
 
 @app.post("/api/surrogate")
 def surrogate_(body: dict = Body(...)):
-    return surrogate.predict(cfg.state(coerce(body.get("params"))))
+    return safe(lambda: surrogate.predict(cfg.state(coerce(body.get("params")))))
 
 
 @app.post("/api/sensitivity")
 def sensitivity(body: dict = Body(...)):
     """Varredura analitica instantanea de uma variavel (RPM, vvm, volume, viscosidade, temperatura)."""
     p = cfg.state(coerce(body.get("params")))
-    var, lo, hi, n = body["variable"], float(body["lo"]), float(body["hi"]), int(body.get("n", 15))
+    try:
+        var, lo, hi, n = body["variable"], float(body["lo"]), float(body["hi"]), int(body.get("n", 15))
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(422, "variable, lo e hi são obrigatórios e numéricos")
+    if not (math.isfinite(lo) and math.isfinite(hi)) or not 2 <= n <= 200 or var not in cfg.DEFAULTS and var not in ("V_L", "mu_cP"):
+        raise HTTPException(422, "faixa inválida (lo/hi finitos, 2 ≤ n ≤ 200, variável conhecida)")
     rows = []
     for i in range(n):
         v = lo + (hi - lo) * i / max(n - 1, 1)
@@ -314,39 +370,62 @@ def sensitivity(body: dict = Body(...)):
         else:
             q[var] = v
         try:
-            vals = analytic.values(analytic.evaluate(q, 2, body.get("calib")))
+            res_ = analytic.evaluate(q, 2, body.get("calib"))
+            vals = analytic.values(res_)
         except ValueError:
             continue
-        rows.append(dict(x=v, **{k: vals.get(k) for k in ("Re", "P_tot", "P_V", "kLa", "theta95", "gamma_dot", "eta_K_um", "holdup", "t_circ")}))
-    return dict(variable=var, rows=rows)
+        us = analytic.usable(res_)
+        rows.append(dict(x=v, kLa_in_domain=us.get("kLa", True), **{k: vals.get(k) for k in ("Re", "P_tot", "P_V", "kLa", "theta95", "gamma_dot", "eta_K_um", "holdup", "t_circ")}))
+    return safe(lambda: dict(variable=var, rows=rows))
 
 
 @app.post("/api/optimize")
 def optimize(body: dict = Body(...)):
-    """Maximiza kLa sujeito a gamma_dot <= limite e P/V <= limite (grade RPM x vvm na calculadora analitica); devolve fronteira de Pareto kLa x P/V."""
+    """Maximiza kLa sujeito a gamma_dot <= limite e P/V <= limite (grade RPM x vvm, analitico).
+    Pontos com kLa/theta95/Np fora da faixa de validade sao EXCLUIDOS da escolha do otimo e da fronteira (reportados em 'extrapolated')."""
     p = cfg.state(coerce(body.get("params")))
-    g_lim, pv_lim = float(body.get("gamma_max", 3000)), float(body.get("pv_max", 8000))
-    rpm0, rpm1, v0, v1 = (float(body.get(k, d)) for k, d in (("rpm_lo", 300), ("rpm_hi", 1200), ("vvm_lo", .2), ("vvm_hi", 1.5)))
+    need_geometry(p)
+    try:
+        g_lim, pv_lim = float(body.get("gamma_max", 3000)), float(body.get("pv_max", 8000))
+        rpm0, rpm1, v0, v1 = (float(body.get(k, d)) for k, d in (("rpm_lo", 300), ("rpm_hi", 1200), ("vvm_lo", .2), ("vvm_hi", 1.5)))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "limites e faixas devem ser numéricos")
+    if not all(math.isfinite(x) for x in (g_lim, pv_lim, rpm0, rpm1, v0, v1)) or g_lim <= 0 or pv_lim <= 0 or not 0 < rpm0 < rpm1 or not 0 <= v0 < v1:
+        raise HTTPException(422, "faixas inválidas: 0 < rpm_lo < rpm_hi; 0 ≤ vvm_lo < vvm_hi; limites positivos")
     pts = []
     for i in range(25):
         for j in range(14):
             q = dict(p, RPM=rpm0 + (rpm1 - rpm0) * i / 24, vvm=v0 + (v1 - v0) * j / 13)
             try:
-                v_ = analytic.values(analytic.evaluate(q, 2, body.get("calib")))
+                res = analytic.evaluate(q, 2, body.get("calib"))
             except ValueError:
                 continue
-            pts.append(dict(RPM=q["RPM"], vvm=q["vvm"], kLa=v_["kLa"], P_V=v_["P_V"], gamma=v_["gamma_dot"], feasible=v_["gamma_dot"] <= g_lim and v_["P_V"] <= pv_lim))
+            v_, u_ = analytic.values(res), analytic.usable(res)
+            if "kLa" not in v_:
+                continue
+            valid = all(u_.get(k, True) for k in ("kLa", "Np1", "theta95"))
+            pts.append(dict(RPM=q["RPM"], vvm=q["vvm"], kLa=v_["kLa"], P_V=v_["P_V"], gamma=v_["gamma_dot"], in_domain=valid,
+                            feasible=valid and v_["gamma_dot"] <= g_lim and v_["P_V"] <= pv_lim))
+    good = [x for x in pts if x["in_domain"]]
     feas = [x for x in pts if x["feasible"]]
     pareto, best_pv = [], 1e99
-    for x in sorted(pts, key=lambda x: (-x["kLa"], x["P_V"])):                  # nao dominados: mais kLa com menos P/V
+    for x in sorted(good, key=lambda x: (-x["kLa"], x["P_V"])):                  # nao dominados (so dentro do dominio)
         if x["P_V"] < best_pv:
             pareto.append(x)
             best_pv = x["P_V"]
-    return dict(points=pts, pareto=sorted(pareto, key=lambda x: x["P_V"]), best=max(feas, key=lambda x: x["kLa"]) if feas else None,
-                limits=dict(gamma_max=g_lim, pv_max=pv_lim))
+    n_ext = len(pts) - len(good)
+    msg = None
+    if pts and not good:
+        msg = "todos os pontos da grade estão fora da faixa de validade das correlações (ex.: biomassa > 20 g/L ou μ ≥ 2 cP): sem ótimo confiável — calibre com dados ou use CFD"
+    elif n_ext:
+        msg = f"{n_ext} de {len(pts)} pontos fora da faixa de validade foram excluídos da otimização"
+    return safe(lambda: dict(points=pts, pareto=sorted(pareto, key=lambda x: x["P_V"]), best=max(feas, key=lambda x: x["kLa"]) if feas else None,
+                             limits=dict(gamma_max=g_lim, pv_max=pv_lim), extrapolated=n_ext, message=msg))
 
 
 app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
+
+store.jobs_recover()
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()

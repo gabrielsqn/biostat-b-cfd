@@ -95,20 +95,59 @@ def convergence(res, p, case=ROOT):
     return out
 
 
+VERIF_KEYS = (("Np", "Np", 5.0), ("P_V", "P/V", 5.0), ("U_mean", "|U| médio", 5.0), ("eps_avg", "ε médio", 10.0), ("eps_p90", "ε p90", 15.0),
+              ("gamma_p90", "γ̇ p90", 15.0), ("theta95_tracer", "θ95 (traçador)", 15.0), ("kLa_h", "kLa", 15.0))
+
+
+def gci(f_coarse, f_mid, f_fine, r, Fs=1.25):
+    """Grid Convergence Index (Roache) com 3 malhas e razao de refino r constante. Devolve dict ou None se nao-monotono/degenerado."""
+    e32, e21 = f_mid - f_coarse, f_fine - f_mid
+    if e21 == 0 or e32 == 0 or r <= 1:
+        return None
+    ratio = e32 / e21
+    if ratio <= 0:
+        return dict(monotone=False, note="convergência oscilatória: GCI não aplicável")
+    p_ = math.log(ratio) / math.log(r)
+    if not 0.2 <= p_ <= 6:
+        return dict(monotone=True, p=p_, note="ordem observada fora de [0,2; 6]: GCI pouco confiável")
+    f_ext = (r ** p_ * f_fine - f_mid) / (r ** p_ - 1)
+    return dict(monotone=True, p=p_, gci_fine_pct=Fs * abs(e21 / f_fine) / (r ** p_ - 1) * 100, f_extrap=f_ext)
+
+
 def verification(p, res):
-    """Independencia de malha: compara Np entre malhas (cells_Dt diferentes) do mesmo caso fisico, no banco de execucoes."""
+    """Independencia de malha por VARIAS grandezas (Np, P/V, |U|, epsilon, gamma, theta95, kLa) entre execucoes do mesmo caso fisico
+    com cells_Dt diferentes; com >= 3 malhas calcula o GCI (Roache, Fs = 1,25)."""
     key = store.inputs_hash(p)
     rs = [r for r in store.runs(2000, "cfd") if r["inputs_hash"] == key and r["params"]["physics_mode"] == p["physics_mode"]]
     by = {}
     for r in rs:
         by.setdefault(r["params"]["cells_Dt"], r)          # a mais recente de cada malha
     if len(by) < 2:
-        return [_c("malha", "Independência de malha", "na", "não verificada: execute o mesmo caso com ao menos 2 valores de 'células ao longo de Dt'")]
+        return [_c("malha", "Independência de malha", "na", "não verificada: execute o mesmo caso com ao menos 2 valores de 'células ao longo de Dt' (3 para GCI)")]
     ks = sorted(by)
-    a, b = by[ks[-2]]["results"]["Np"], by[ks[-1]]["results"]["Np"]
-    e = abs(b - a) / b * 100
-    return [_c("malha", "Independência de malha (Np)", "ok" if e < 5 else "warn" if e < 10 else "fail",
-               f"cells_Dt {ks[-2]} → {ks[-1]}: Np {a:.2f} → {b:.2f} (Δ {e:.1f} %); critério < 5 %")]
+    out = []
+    for k, label, tol in VERIF_KEYS:
+        v = [by[c]["results"].get(k) for c in ks]
+        if v[-1] in (None, 0) or v[-2] is None or not all(isinstance(x, (int, float)) and math.isfinite(x) for x in (v[-1], v[-2])):
+            continue
+        e = abs(v[-1] - v[-2]) / abs(v[-1]) * 100
+        det = f"cells_Dt {ks[-2]} → {ks[-1]}: {v[-2]:.4g} → {v[-1]:.4g} (Δ {e:.1f} %; critério < {tol:g} %)"
+        st = "ok" if e < tol else "warn" if e < 2 * tol else "fail"
+        if len(ks) >= 3 and all(isinstance(x, (int, float)) for x in v[-3:]):
+            r_ = ((ks[-1] / ks[-2]) * (ks[-2] / ks[-3])) ** 0.5
+            g = gci(v[-3], v[-2], v[-1], r_)
+            if g and "gci_fine_pct" in g:
+                det += f"; ordem observada p = {g['p']:.2f}, GCI(fina) = {g['gci_fine_pct']:.1f} %"
+                if g["gci_fine_pct"] > tol and st == "ok":
+                    st = "warn"
+            elif g:
+                det += "; " + g["note"]
+        out.append(_c("malha_" + k, f"Independência de malha: {label}", st, det))
+    if not out:
+        return [_c("malha", "Independência de malha", "na", "as execuções comparadas não têm as grandezas em comum")]
+    if len(ks) < 3:
+        out.append(_c("malha_gci", "GCI", "na", "requer ≥ 3 malhas sistematicamente refinadas (razão ~ constante)"))
+    return out
 
 
 def validation(p, res):

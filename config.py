@@ -46,6 +46,7 @@ DEFAULTS = dict(
     prop_source="modelo",      # procedencia das propriedades: "modelo" | "medida" | "assumida"
     rheology="newtonian",      # "newtonian" | "power_law" | "herschel_bulkley" (viscosidade aparente por Metzner-Otto)
     K_Pa_sn=0.05, n_flow=0.8, tau0_Pa=0.0,
+    coalescence="auto",        # "auto" (por sais) | "coalescente" | "parcial" | "nao_coalescente" (regime informado/observado)
     geom_status={},            # {chave: "informada"|"estimada"|"assumida"}: sobrescreve GEOM_STATUS
     # --- fisica -----------------------------------------------------------------------------
     physics_mode="single_phase",   # "single_phase" (simpleFoam) | "two_phase" (twoPhaseEulerFoam, ar-liquido)
@@ -169,8 +170,8 @@ def validate(p):
             erros.append("aspersor: anel deve ficar fora do eixo, dentro de 0.6*Di e abaixo da zona MRF da turbina inferior")
     if p["operation_mode"] == "fed_batch" and not 0 < p["V0_L"] <= p["Vf_L"]:
         erros.append("fed-batch: 0 < V0 <= Vf")
-    if HL > 0.85 * p["H_vessel_mm"] * 1e-3:
-        erros.append("HL > 85 % da altura do vaso (H_vessel): sem espaco livre (headspace) para degaseificacao")
+    if HL > p["H_vessel_mm"] * 1e-3:
+        erros.append("HL excede a altura interna do vaso (H_vessel)")      # 85 % e so recomendacao: validation.geometry_report
     if min(p["RPM"], p["endTime"], p["nproc"]) <= 0 or p["vvm"] < 0:
         erros.append("RPM, endTime e nproc devem ser positivos e vvm >= 0")
     try:

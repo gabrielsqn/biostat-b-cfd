@@ -24,13 +24,30 @@ def apparent_viscosity(p, gamma):
     if m == "newtonian":
         return cfg.derived(p)["mu"]
     K, n, t0 = p["K_Pa_sn"], p["n_flow"], p.get("tau0_Pa", 0.0)
+    if not all(isinstance(x, (int, float)) and math.isfinite(x) for x in (K, n, t0, gamma)):
+        raise ValueError("reologia: K, n, τ0 e γ̇ devem ser finitos")
+    if not (K > 0 and 0 < n <= 2 and t0 >= 0):
+        raise ValueError("reologia: exige K > 0, 0 < n ≤ 2 e τ0 ≥ 0")
     g = max(gamma, 1e-6)
-    return (t0 if m == "herschel_bulkley" else 0.0) / g + K * g ** (n - 1)
+    mu = (t0 if m == "herschel_bulkley" else 0.0) / g + K * g ** (n - 1)
+    if not (math.isfinite(mu) and mu > 0):
+        raise ValueError("viscosidade aparente não finita/positiva para estes parâmetros reológicos")
+    return mu
 
 
 def _it(key, label, value, unit, origin, method, ref, conf, domain="", ok=True, note=""):
+    """validity: in_domain | out_of_domain; usable_for_optimization = so dentro da faixa de validade (extrapolacao nunca otimiza)."""
     return dict(key=key, label=label, value=value, unit=unit, origin=origin, method=method, ref=ref,
-                confidence=conf, domain=domain, in_domain=ok, note=note)
+                confidence=conf, domain=domain, in_domain=ok, note=note,
+                validity="in_domain" if ok else "out_of_domain", usable_for_optimization=bool(ok))
+
+
+def regime(p):
+    """Regime de coalescencia: informado (coalescence != auto) ou estimado so por sais (proxy grosseiro, ver nota)."""
+    c = p.get("coalescence", "auto")
+    if c != "auto":
+        return c, "informado pelo usuário"
+    return ("coalescente" if p["salts_gL"] < 5 else "nao_coalescente"), "estimado só por sais (< 5 g/L): proxy — informe o regime observado"
 
 
 def np_single(Re, typ, nb, nbaf):
@@ -68,7 +85,8 @@ def evaluate(p, level=2, calib=None):
                 "π/4·Dt²·HL − volume de internos", "geometria", "alta", note=f"geométrico {gr['V_liquid_geom_L']:.3f} L; internos {gr['V_internals_L']*1e3:.0f} mL")]
     if p.get("rheology", "newtonian") != "newtonian":
         out.append(_it("mu_app", "Viscosidade aparente", mu * 1e3, "cP", "correlacao", "Metzner-Otto γ̇ = ks N, ks = %.1f" % KS[typ],
-                       "Metzner & Otto (1957)", "media", "ks depende da geometria", True))
+                       "Metzner & Otto (1957): ks = %.1f (tabela por tipo de impelidor; não calibrada para o Biostat B 2 L)" % KS[typ], "baixa",
+                       "estimativa CARACTERÍSTICA em γ̇ = ks·N; o campo real tem distribuição espacial de γ̇ (ver percentis do CFD)", True))
     if level == 1:
         return dict(items=out, warnings=warn, state=dict(Re=Re, mu=mu, N=N, vtip=vtip, V=V))
     # ---- nivel 2: correlacoes ------------------------------------------------------------------
@@ -83,7 +101,7 @@ def evaluate(p, level=2, calib=None):
                 "media", dom_np, Re >= 1e3, f"fator de calibração {calib['Np']:.3f}" if level == 3 else ""),
             _it("P1", "Potência por impelidor", P1, "W", "correlacao", "P = Np ρ N³ Di⁵", "definição de Np", "media"),
             _it("P_tot", "Potência total (impelidores)", Ptot, "W", "correlacao", f"n·P1·f_int, f_int = {f_int:.2f}",
-                "interação entre impelidores: f_int=1 se S/Di ≥ 1", "media", dom_np, S >= 1.0 or n == 1,
+                "interação entre impelidores: f_int=1 se S/Di ≥ 1; 0,85 abaixo disso é HIPÓTESE DE ENGENHARIA (sem base experimental neste equipamento)", "baixa" if f_int < 1 else "media", dom_np, S >= 1.0 or n == 1,
                 f"S/Di = {S:.2f}" if n == 2 else ""),
             _it("torque_1", "Torque por impelidor", P1 / (2 * math.pi * N), "N·m", "correlacao", "M = P1/(2π N)", "definição", "media"),
             _it("P_V", "P/V", PV, "W/m³", "correlacao", "P_tot / V_trabalho", "definição", "media"),
@@ -106,7 +124,7 @@ def evaluate(p, level=2, calib=None):
     if p["vvm"] > 0:
         Q = p["vvm"] * V / 60
         vs = Q / (math.pi / 4 * Dt ** 2)
-        coal = p["salts_gL"] < 5
+        reg, reg_src = regime(p)
         Pg_ratio, ok_pg = 1.0, True
         # Michel & Miller (1962): Pg = 0.783 (P0^2 N Di^3 / Q^0.56)^0.459  (P em W, N em rps)
         Pg = 0.783 * (Ptot ** 2 * N * Di ** 3 / Q ** 0.56) ** 0.459
@@ -114,14 +132,17 @@ def evaluate(p, level=2, calib=None):
         out.append(_it("Pg_P0", "Pg/P0 (potência aerada)", Pg_ratio, "–", "correlacao", "Michel & Miller (1962)", "Michel & Miller (1962); desenvolvida p/ Rushton",
                        "baixa" if typ != "rushton" else "media", "Rushton, turbulento, líquidos de baixa viscosidade", typ == "rushton" and turb))
         PVg = Pg_ratio * PV
-        kla_c = (0.026 * PVg ** 0.4 * vs ** 0.5 if coal else 0.002 * PVg ** 0.7 * vs ** 0.2) * 3600 * calib["kLa"]
+        k_co, k_nc = 0.026 * PVg ** 0.4 * vs ** 0.5, 0.002 * PVg ** 0.7 * vs ** 0.2
+        kla_c = {"coalescente": k_co, "nao_coalescente": k_nc, "parcial": math.sqrt(k_co * k_nc)}[reg] * 3600 * calib["kLa"]
         biom = p.get("biomass_gL", 0.0)
         ok_k = turb and biom <= 20 and mu * 1e3 < 2.0
         out.append(_it("vs", "Velocidade superficial do gás", vs, "m/s", "analitico", "v_s = Q/(π/4 Dt²)", "definição", "alta"))
-        out.append(_it("kLa", "kLa", kla_c, "1/h", "correlacao", "Van't Riet (1979): %s" % ("kLa = 0,026 (Pg/V)^0,4 v_s^0,5" if coal else "kLa = 0,002 (Pg/V)^0,7 v_s^0,2"),
-                       "Van't Riet (1979); regime %s" % ("coalescente" if coal else "não coalescente (sais ≥ 5 g/L)"), "baixa" if not ok_k else "media",
-                       "água/eletrólitos diluídos, μ < 2 cP, biomassa ≲ 20 g/L, Re turbulento", ok_k,
-                       "extrapolada para caldo de alta densidade celular" if not ok_k else ""))
+        out.append(_it("kLa", "kLa", kla_c, "1/h", "correlacao",
+                       "Van't Riet (1979): %s" % {"coalescente": "kLa = 0,026 (Pg/V)^0,4 v_s^0,5", "nao_coalescente": "kLa = 0,002 (Pg/V)^0,7 v_s^0,2",
+                                                  "parcial": "média geométrica das duas formas (hipótese para regime parcialmente inibido)"}[reg],
+                       f"Van't Riet (1979); regime {reg} ({reg_src})", "baixa" if not ok_k else "media",
+                       "água/eletrólitos diluídos, μ < 2 cP, biomassa ≲ 20 g/L, Re ≥ 1·10⁴ (critérios adotados, a justificar por calibração com o Biostat B 2 L)", ok_k,
+                       "FORA DO DOMÍNIO: não usar em otimização/decisão (extrapolação em caldo denso)" if not ok_k else ""))
         U_RISE = 0.25                                  # velocidade de subida de enxame em agua [m/s] (assumida)
         eg = min(vs / U_RISE * calib["holdup"], 0.4)
         out.append(_it("holdup", "Retenção gasosa (piso por deriva)", eg * 100, "%", "correlacao",
@@ -139,3 +160,8 @@ def evaluate(p, level=2, calib=None):
 
 def values(res):
     return {i["key"]: i["value"] for i in res["items"]}
+
+
+def usable(res):
+    """key -> pode entrar em otimizacao/decisao (dentro da faixa de validade)."""
+    return {i["key"]: i["usable_for_optimization"] for i in res["items"]}
