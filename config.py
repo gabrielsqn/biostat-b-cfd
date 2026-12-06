@@ -12,6 +12,7 @@ import subprocess
 import thermo
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+CASE2P = os.path.join(ROOT, "twophase")          # caso Euler-Euler (malha copiada de ROOT)
 PARAMS_FILE = os.path.join(ROOT, "params.json")
 OF_BASHRC = os.environ.get("OF_BASHRC", "/usr/share/openfoam/etc/bashrc")
 
@@ -26,9 +27,59 @@ DEFAULTS = dict(
     endTime=1000,              # iteracoes do simpleFoam
     nproc=4,                   # processos MPI
     cells_Dt=32,               # celulas base ao longo de Dt  (32 -> ~450k celulas com pas em nivel 3)
+    # --- internos --------------------------------------------------------------------------
+    n_impellers=2,             # 1 (ex.: 1 L, HL ~ 75 mm) ou 2 (2 L, HL ~ 150 mm)
+    impeller_type="rushton",   # "rushton" | "pitched_blade" (45 graus)
+    n_blades=6,                # 3, 4, 6 ou 8 pas por impelidor
+    n_baffles=4,               # 0, 3 ou 4 chicanas
+    sparger_diameter_mm=32.0,  # anel aspersor (diametro medio) -- so existe no modo two_phase
+    sparger_height_mm=20.0,    # cota do topo do anel (patch sparger_inlet) acima do fundo
+    # --- fisica -----------------------------------------------------------------------------
+    physics_mode="single_phase",   # "single_phase" (simpleFoam) | "two_phase" (twoPhaseEulerFoam, ar-liquido)
+    drag_model="SchillerNaumann",  # "SchillerNaumann" | "Tomiyama"  (so two_phase)
+    bubble_d_mm=0.0,               # d32 das bolhas [mm]; 0 = estimar por Hinze (dissipacao do monofasico/estimativa)
+    endTime_2p=1.0,                # tempo fisico simulado no two_phase [s]
+    # --- regime -----------------------------------------------------------------------------
+    operation_mode="batch",    # "batch" (usa HL) | "fed_batch" (V0 -> Vf)
+    V0_L=1.2, Vf_L=1.9,        # volumes inicial/final do fed-batch [L]  (-> HL0, HLf)
+    feed_point="top_surface",  # "top_surface" | "impeller_discharge"
+    F_feed_mLh=10.0,           # vazao de alimentacao [mL/h]
+    fedbatch_state="t0",       # estado simulado: "t0" (inicio) | "tf" (fim)
+    methanol_wt_f=1.0, biomass_gL_f=100.0,   # composicao no fim do fed-batch (inicio usa methanol_wt / biomass_gL)
 )
 DEFAULT_PARAMS = DEFAULTS
-GEOM_KEYS = ("Dt", "HL", "Di", "C1", "C2", "cells_Dt")   # mudar estes => remalhar
+GEOM_KEYS = ("Dt", "HL", "Di", "C1", "C2", "cells_Dt", "n_impellers", "impeller_type", "n_blades", "n_baffles",
+             "sparger_diameter_mm", "sparger_height_mm", "sparger_on")   # mudar estes => remalhar
+
+
+def geom_of(p):
+    """Subconjunto de p que define a malha (o aspersor so existe no modo two_phase)."""
+    return {k: (p["physics_mode"] == "two_phase" if k == "sparger_on" else p[k]) for k in GEOM_KEYS}
+
+
+def impeller_heights(p):
+    """Cotas das turbinas ativas [m]."""
+    return [p["C1"], p["C2"]][:int(p["n_impellers"])]
+
+
+def HL_from_V(Dt, V_L):
+    """Altura de liquido [m] de V [L] num cilindro de diametro Dt (2 L em Dt = 130 mm -> 150.7 mm)."""
+    return V_L * 1e-3 / (math.pi / 4 * Dt ** 2)
+
+
+def V_from_HL(Dt, HL):
+    return math.pi / 4 * Dt ** 2 * HL * 1e3
+
+
+def state(p, which=None):
+    """Parametros do estado simulado. batch -> p; fed_batch -> HL/composicao de t0 ou tf."""
+    if p["operation_mode"] != "fed_batch":
+        return dict(p)
+    which = which or p["fedbatch_state"]
+    q = dict(p, HL=HL_from_V(p["Dt"], p["V0_L"] if which == "t0" else p["Vf_L"]), fedbatch_state=which)
+    if which == "tf":
+        q.update(methanol_wt=p["methanol_wt_f"], biomass_gL=p["biomass_gL_f"])
+    return q
 
 
 def load(path=PARAMS_FILE):
@@ -53,13 +104,25 @@ def derived(p):
 def validate(p):
     """Lista de problemas geometricos/operacionais (vazia = ok)."""
     Dt, HL, Di, C1, C2 = (p[k] for k in ("Dt", "HL", "Di", "C1", "C2"))
-    erros = []
+    n, erros = int(p["n_impellers"]), []
     if not 0.25 * Dt <= Di <= 0.5 * Dt:
         erros.append("Di deve estar entre 0.25*Dt e 0.5*Dt")
-    if C1 - 0.3 * Di <= 0 or C2 + 0.3 * Di >= HL:
-        erros.append("zona MRF (+-0.3*Di em torno das turbinas) sai do volume: ajuste C1/C2/HL")
-    if C2 - C1 < 0.8 * Di:
+    if C1 - 0.3 * Di <= 0 or max(impeller_heights(p)) + 0.3 * Di >= HL:
+        erros.append("zona MRF (+-0.3*Di em torno das turbinas) sai do volume: ajuste C1/C2/HL ou use 1 impelidor")
+    if n == 2 and C2 - C1 < 0.8 * Di:
         erros.append("C2 - C1 < 0.8*Di: turbinas muito proximas")
+    if n not in (1, 2) or p["impeller_type"] not in ("rushton", "pitched_blade") or int(p["n_blades"]) not in (3, 4, 6, 8) \
+            or int(p["n_baffles"]) not in (0, 3, 4):
+        erros.append("n_impellers em {1,2}; impeller_type em {rushton, pitched_blade}; n_blades em {3,4,6,8}; n_baffles em {0,3,4}")
+    if p["physics_mode"] not in ("single_phase", "two_phase") or p["drag_model"] not in ("SchillerNaumann", "Tomiyama") \
+            or p["operation_mode"] not in ("batch", "fed_batch") or p["feed_point"] not in ("top_surface", "impeller_discharge"):
+        erros.append("physics_mode/drag_model/operation_mode/feed_point invalidos")
+    if p["physics_mode"] == "two_phase":
+        r0, sw, hs = p["sparger_diameter_mm"] * 5e-4, 0.05 * Dt, p["sparger_height_mm"] * 1e-3     # raio medio, secao do anel, cota do topo
+        if not (0.11 * Di + 2e-3 < r0 - sw / 2 and r0 + sw / 2 < 0.6 * Di and sw < hs < C1 - 0.3 * Di):
+            erros.append("aspersor: anel deve ficar fora do eixo, dentro de 0.6*Di e abaixo da zona MRF da turbina inferior")
+    if p["operation_mode"] == "fed_batch" and not 0 < p["V0_L"] <= p["Vf_L"]:
+        erros.append("fed-batch: 0 < V0 <= Vf")
     if min(p["RPM"], p["endTime"], p["nproc"]) <= 0 or p["vvm"] < 0:
         erros.append("RPM, endTime e nproc devem ser positivos e vvm >= 0")
     try:
@@ -82,24 +145,24 @@ def set_line(relpath, key, value):
     open(path, "w").write(new)
 
 
-def popen_of(cmd, logname):
-    """Executa 'cmd' com o ambiente OpenFOAM carregado; stdout/stderr -> ROOT/logname."""
-    log = open(os.path.join(ROOT, logname), "w")
+def popen_of(cmd, logname, case=ROOT):
+    """Executa 'cmd' com o ambiente OpenFOAM carregado em 'case'; stdout/stderr -> case/logname."""
+    log = open(os.path.join(case, logname), "w")
     return subprocess.Popen(["bash", "-c", f"source {OF_BASHRC} >/dev/null 2>&1; {cmd}"],
-                            cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+                            cwd=case, stdout=log, stderr=subprocess.STDOUT)
 
 
-def run_of(cmd, logname, check=True):
-    rc = popen_of(cmd, logname).wait()
+def run_of(cmd, logname, check=True, case=ROOT):
+    rc = popen_of(cmd, logname, case).wait()
     if check and rc != 0:
-        txt = open(os.path.join(ROOT, logname)).read()
+        txt = open(os.path.join(case, logname)).read()
         i = txt.find("FOAM FATAL")
         raise RuntimeError(f"'{cmd}' falhou (ver {logname})\n{txt[i:i + 1200] if i >= 0 else txt[-800:]}")
     return rc
 
 
-def solver_cmd(p):
-    """simpleFoam em paralelo (flags exigidas pelo OpenMPI do Ubuntu 24.04)."""
+def solver_cmd(p, solver="simpleFoam"):
+    """Solver em paralelo (flags exigidas pelo OpenMPI do Ubuntu 24.04)."""
     root = "--allow-run-as-root " if os.geteuid() == 0 else ""
     return (f"mpirun {root}--use-hwthread-cpus -x WM_PROJECT_DIR "
-            f"-np {int(p['nproc'])} simpleFoam -parallel")
+            f"-np {int(p['nproc'])} {solver} -parallel")

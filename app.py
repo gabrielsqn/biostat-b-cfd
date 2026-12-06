@@ -1,236 +1,186 @@
-"""Interface Streamlit: parametros -> malha -> solver MPI -> reconstrucao -> KPIs -> video.
+"""Interface Streamlit: geometria modular -> fluido/regime -> fisica -> solver MPI -> KPIs, figuras e varreduras.
 
     streamlit run app.py
 """
 import json
 import math
 import os
-import re
 import subprocess
-import sys
-import time
 
 import streamlit as st
 
-import build_mesh
 import config as cfg
+import runner
 import thermo
+import ui
 from config import ROOT
 
-RESULTS, VIDEO = os.path.join(ROOT, "results.json"), os.path.join(ROOT, "biostat_flow.mp4")
-PY = sys.executable
-NP_RANGE = (8.5, 10.0)                          # literatura: 2 x Rushton, Re turbulento
-FIG_PUB, FIG_PROF = (os.path.join(ROOT, f) for f in ("biostat_publication.png", "biostat_radial_profiles.png"))
-
 st.set_page_config(page_title="Biostat B 2 L - CFD", layout="wide")
-st.title("Biostat B 2 L - CFD hidrodinamico (OpenFOAM v1912, 360°)")
-
-# ---- entrada (abas tematicas) -----------------------------------------------------------
-# faixas usuais de biorreatores agitados (Rushton duplo): (lo, hi)
-RATIOS = {"Di/Dt": (0.30, 0.50), "HL/Dt": (1.0, 2.0), "C1/Dt": (0.20, 0.50), "ΔC/Di": (1.0, 3.0)}
-
-
-def sketch(g):
-    """Croqui 2D do vaso (corte meridional) com cotas, nivel, eixo, 4 chicanas e 2 Rushton."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from matplotlib.patches import Rectangle
-    Dt, HL, Di, C1, C2 = (g[k] * 1e3 for k in ("Dt", "HL", "Di", "C1", "C2"))
-    rs, wb, tb, bh = 0.11 * Di, Dt / 10, Dt * 2 / 130, Di / 5
-    fig, ax = plt.subplots(figsize=(4.6, 5.2), dpi=110)
-    ax.add_patch(Rectangle((-Dt / 2, 0), Dt, HL * 1.08, fc="none", ec="k", lw=2))
-    ax.add_patch(Rectangle((-Dt / 2, 0), Dt, HL, fc="#cfe5f7", ec="none"))                 # liquido
-    ax.axhline(HL, color="#2c7fb8", lw=1)
-    cs = math.cos(math.radians(45))
-    for sgn in (-1, 1):                                                                      # 4 chicanas a 45° projetadas no plano (2 por lado, sobrepostas)
-        x0, x1 = sorted((sgn * (Dt / 2 - wb) * cs, sgn * Dt / 2 * cs))
-        ax.add_patch(Rectangle((x0, 0), x1 - x0, HL * 1.08, fc="#9aa5b1", ec="k", lw=0.6, alpha=0.55))
-    ax.add_patch(Rectangle((-rs, C1 - bh / 2), 2 * rs, HL * 1.1 - C1, fc="#6b7683", ec="k", lw=0.6))   # eixo
-    for zc in (C1, C2):
-        ax.add_patch(Rectangle((-Di / 2, zc - bh / 2), Di, bh, fc="#444", ec="k", lw=0.5))   # pas Rushton
-        ax.add_patch(Rectangle((-0.375 * Di, zc - 0.02 * Di), 0.75 * Di, 0.04 * Di, fc="#222", ec="k"))   # disco
-    dim = dict(arrowstyle="<->", lw=0.8, color="#b03a2e")
-    ax.annotate("", (-Dt / 2, -9), (Dt / 2, -9), arrowprops=dim); ax.text(0, -16, f"Dt = {Dt:.0f} mm", ha="center", fontsize=8)
-    ax.annotate("", (Dt / 2 + 6, 0), (Dt / 2 + 6, HL), arrowprops=dim); ax.text(Dt / 2 + 8, HL / 2, f"HL = {HL:.0f}", rotation=90, va="center", fontsize=8)
-    ax.annotate("", (-Dt / 2 - 6, 0), (-Dt / 2 - 6, C1), arrowprops=dim); ax.text(-Dt / 2 - 8, C1 / 2, f"C1 = {C1:.0f}", rotation=90, va="center", ha="right", fontsize=8)
-    ax.annotate("", (-Dt / 2 - 16, 0), (-Dt / 2 - 16, C2), arrowprops=dim); ax.text(-Dt / 2 - 18, C2 / 2, f"C2 = {C2:.0f}", rotation=90, va="center", ha="right", fontsize=8)
-    ax.annotate("", (-Di / 2, C2 + 9), (Di / 2, C2 + 9), arrowprops=dim); ax.text(0, C2 + 13, f"Di = {Di:.0f}", ha="center", fontsize=8)
-    ax.text(Dt / 2 - 3, HL + 2, "nível", ha="right", fontsize=7, color="#2c7fb8")
-    ax.set_xlim(-Dt / 2 - 28, Dt / 2 + 18); ax.set_ylim(-24, HL * 1.1); ax.set_aspect("equal"); ax.axis("off")
-    fig.tight_layout()
-    return fig
-
-
+st.title("Biostat B 2 L - CFD hidrodinâmico e gás-líquido (OpenFOAM v1912, 360°)")
 P0 = cfg.load()
-t_geo, t_fluid, t_op = st.tabs(["1 · Vaso & Impelidores", "2 · Pacote Termodinâmico & Fluido", "3 · Operação & Solver"])
+S = st.session_state
 
-with t_geo:
-    col_in, col_sk = st.columns([1, 1])
-    with col_in:
+
+def field(label, key, default, **kw):
+    """number_input ligado ao session_state (permite que os presets alterem o valor)."""
+    S.setdefault(key, default)
+    return st.number_input(label, key=key, **kw)
+
+
+def apply_preset(name):
+    """Callback dos botoes de preset: grava as chaves de widget (antes da renderizacao)."""
+    pr = thermo.PRESETS[name]
+    for k, v in pr.items():
+        S[k] = v
+    if pr["operation_mode"] == "batch":                                   # batch: volume -> altura de liquido
+        S["HL_mm"] = round(cfg.HL_from_V(S.get("Dt_mm", P0["Dt"] * 1e3) / 1e3, pr["V0_L"]) * 1e3, 1)
+
+
+tab_geo, tab_fluid, tab_op = st.tabs(["1 · Vaso & Internos", "2 · Fluido & Regime", "3 · Física & Operação"])
+
+# ---------------------------------------------------------------- Tab 1: geometria
+with tab_geo:
+    cin, csk = st.columns(2)
+    with cin:
         st.caption("Dimensões [mm]")
         c1, c2 = st.columns(2)
-        g = {}
+        fed = S.get("operation_mode", P0["operation_mode"]) == "fed_batch"
+        mm = {}
         for i, k in enumerate(("Dt", "HL", "Di", "C1", "C2")):
-            g[k] = round((c1, c2)[i % 2].number_input(k, value=float(P0[k] * 1e3), step=1.0) / 1e3, 6)
-        vals = {"Di/Dt": g["Di"] / g["Dt"], "HL/Dt": g["HL"] / g["Dt"], "C1/Dt": g["C1"] / g["Dt"], "ΔC/Di": (g["C2"] - g["C1"]) / g["Di"]}
-        st.caption("Razões adimensionais (faixa usual de biorreatores agitados)")
-        cols = st.columns(4)
-        for col, (k, v) in zip(cols, vals.items()):
-            lo, hi = RATIOS[k]
-            col.metric(k, f"{v:.2f}", f"{'🟢 ok' if lo <= v <= hi else '🟠 fora'} [{lo:g}–{hi:g}]", delta_color="off")
-        for e in cfg.validate({**P0, **g}):
-            if "termodin" not in e:
-                st.warning(e)
-    with col_sk:
-        fig = sketch(g)
-        st.pyplot(fig)
-        import matplotlib.pyplot as plt
-        plt.close(fig)
+            with (c1, c2)[i % 2]:
+                S.setdefault(f"{k}_mm", float(P0[k] * 1e3))
+                mm[k] = st.number_input(f"{k}{' (do volume)' if k == 'HL' and fed else ''}", key=f"{k}_mm", step=1.0,
+                                        disabled=(k == "HL" and fed))
+        g = {k: v / 1e3 for k, v in mm.items()}
+        c1, c2, c3, c4 = st.columns(4)
+        g["n_impellers"] = c1.selectbox("Impelidores", [1, 2], index=[1, 2].index(P0["n_impellers"]))
+        g["impeller_type"] = c2.selectbox("Tipo", ["rushton", "pitched_blade"], index=["rushton", "pitched_blade"].index(P0["impeller_type"]),
+                                          format_func=lambda s: "Rushton" if s == "rushton" else "Pás inclinadas 45°")
+        g["n_blades"] = c3.selectbox("Pás/impelidor", [3, 4, 6, 8], index=[3, 4, 6, 8].index(P0["n_blades"]))
+        g["n_baffles"] = c4.selectbox("Chicanas", [0, 3, 4], index=[0, 3, 4].index(P0["n_baffles"]))
+        c1, c2 = st.columns(2)
+        g["sparger_diameter_mm"] = c1.number_input("Aspersor: diâmetro do anel [mm]", value=float(P0["sparger_diameter_mm"]), step=1.0)
+        g["sparger_height_mm"] = c2.number_input("Aspersor: cota do topo [mm]", value=float(P0["sparger_height_mm"]), step=1.0)
+    with csk:
+        st.pyplot(ui.sketch({**P0, **g, "operation_mode": S.get("operation_mode", P0["operation_mode"]),
+                                "V0_L": S.get("V0_L", P0["V0_L"]), "Vf_L": S.get("Vf_L", P0["Vf_L"]),
+                                "physics_mode": S.get("physics_mode", P0["physics_mode"])}))
 
-with t_fluid:
-    col_sel, col_tab = st.columns([1, 1])
-    with col_sel:
-        model = st.selectbox("Modelo termodinâmico", list(thermo.MODELS), index=list(thermo.MODELS).index(P0["thermo_model"]))
+# ---------------------------------------------------------------- Tab 2: fluido e regime
+with tab_fluid:
+    S.setdefault("operation_mode", P0["operation_mode"])
+    st.radio("Regime de operação", ["batch", "fed_batch"], key="operation_mode", horizontal=True,
+             format_func=lambda s: "Batch" if s == "batch" else "Fed-Batch")
+    st.caption("Presets de cultivo — *Komagataella phaffii* (1 clique)")
+    for col, name in zip(st.columns(3), thermo.PRESETS):
+        col.button(name, on_click=apply_preset, args=(name,), width="stretch")
+    mode = S["operation_mode"]
+    cl, cr = st.columns(2)
+    with cl:
+        S.setdefault("thermo_model", P0["thermo_model"])
+        model = st.selectbox("Modelo termodinâmico", list(thermo.MODELS), key="thermo_model")
         tp = {}
-        for k in thermo.FIELDS[model]:                           # so as entradas relevantes para o modelo escolhido
+        for k in thermo.FIELDS[model]:
             label, lo, hi, step = thermo.UI[k]
-            tp[k] = st.number_input(label, value=float(min(max(P0[k], lo), hi)), min_value=lo, max_value=hi, step=step, key=f"{model}_{k}")
-    with col_tab:
-        st.caption("Propriedades calculadas")
+            tp[k] = field(label, k, float(min(max(P0[k], lo), hi)), min_value=lo, max_value=hi, step=step)
+        fb = {}
+        if mode == "fed_batch":
+            st.markdown("**Fed-Batch**")
+            a, b = st.columns(2)
+            with a:
+                fb["V0_L"] = field("V0 [L]", "V0_L", float(P0["V0_L"]), min_value=0.3, max_value=2.0, step=0.1)
+                fb["methanol_wt_f"] = field("MeOH final [% m/m]", "methanol_wt_f", float(P0["methanol_wt_f"]), min_value=0.0, max_value=60.0, step=0.1)
+                fb["F_feed_mLh"] = field("Alimentação F [mL/h]", "F_feed_mLh", float(P0["F_feed_mLh"]), min_value=0.1, step=1.0)
+            with b:
+                fb["Vf_L"] = field("Vf [L]", "Vf_L", float(P0["Vf_L"]), min_value=0.3, max_value=2.0, step=0.1)
+                fb["biomass_gL_f"] = field("Biomassa final [g/L]", "biomass_gL_f", float(P0["biomass_gL_f"]), min_value=0.0, max_value=120.0, step=5.0)
+                fb["feed_point"] = st.selectbox("Ponto de alimentação", ["top_surface", "impeller_discharge"], key="feed_point",
+                                                format_func=lambda s: "Superfície (topo)" if s == "top_surface" else "Descarga do impelidor")
+            S.setdefault("feed_point", P0["feed_point"])
+            S.setdefault("fedbatch_state", P0["fedbatch_state"])
+            fb["fedbatch_state"] = st.radio("Estado simulado", ["t0", "tf"], horizontal=True, key="fedbatch_state",
+                                            format_func=lambda s: "Início (t0, V0)" if s == "t0" else "Fim (tf, Vf)")
+    with cr:
         try:
             th = thermo.compute(model, {**P0, **tp})
         except (ValueError, KeyError) as e:
             st.error(f"Termodinâmica: {e}")
             st.stop()
+        st.caption("Propriedades calculadas (estado inicial)")
         st.table({"Propriedade": ["ρ [kg/m³]", "μ [cP]", "ν [m²/s]", "σ [mN/m]"],
                   "Valor": [f"{th['rho']:.1f}", f"{th['mu_cP']:.3f}", f"{th['nu']:.3e}", f"{th['sigma'] * 1e3:.1f}"]})
         st.caption(th["summary"])
-        re_slot = st.empty()                                  # alerta de Re (preenchido depois de conhecer RPM)
+        if mode == "fed_batch":
+            Dt = g["Dt"]
+            st.info(f"HL0 = {cfg.HL_from_V(Dt, fb['V0_L']) * 1e3:.1f} mm → HLf = {cfg.HL_from_V(Dt, fb['Vf_L']) * 1e3:.1f} mm · "
+                    f"duração da alimentação ≈ {(fb['Vf_L'] - fb['V0_L']) * 1e3 / fb['F_feed_mLh']:.1f} h")
 
-with t_op:
-    c1, c2 = st.columns(2)
+# ---------------------------------------------------------------- Tab 3: fisica e operacao
+with tab_op:
+    S.setdefault("physics_mode", P0["physics_mode"])
+    phys = st.radio("Modelo físico", ["single_phase", "two_phase"], key="physics_mode", horizontal=True,
+                    format_func=lambda s: "Monofásico (simpleFoam, RANS k-ε)" if s == "single_phase"
+                    else "Bifásico Euler-Euler ar-líquido (twoPhaseEulerFoam)")
+    c1, c2, c3 = st.columns(3)
     rpm = c1.number_input("RPM", value=float(P0["RPM"]), step=50.0)
-    vvm = c2.number_input("Aeração [vvm] (só kLa)", value=float(P0["vvm"]), min_value=0.0, step=0.1)
+    vvm = c2.number_input("Aeração [vvm]", value=float(P0["vvm"]), min_value=0.0, step=0.1)
+    op = {}
+    if phys == "two_phase":
+        S.setdefault("drag_model", P0["drag_model"])
+        op["drag_model"] = c3.selectbox("Arrasto", ["SchillerNaumann", "Tomiyama"], key="drag_model")
+        a, b = st.columns(2)
+        op["bubble_d_mm"] = a.number_input("d32 das bolhas [mm] (0 = Hinze)", value=float(P0["bubble_d_mm"]), min_value=0.0, step=0.1)
+        op["endTime_2p"] = b.number_input("Tempo físico simulado [s]", value=float(P0["endTime_2p"]), min_value=0.01, step=0.1,
+                                         help="Caro: ~2 s de CPU por passo de 1e-4…2e-3 s em 140k células/4 núcleos")
+        st.warning("Euler-Euler roda em malha *castellated* (sem snap/camadas) — o solver diverge em malhas ajustadas à superfície. "
+                   "Tempos curtos não atingem o estado estacionário do campo de gás.")
     with st.expander("Malha & Paralelismo MPI"):
         e1, e2, e3 = st.columns(3)
-        cells = e1.number_input("Células ao longo de Dt", value=int(P0["cells_Dt"]), min_value=24, max_value=48,
-                                help="32 ≈ 450k células (Np ≈ 8,5); 28 ≈ 300k (mais rápido, Np subestimado)")
+        cells = e1.number_input("Células ao longo de Dt", value=int(P0["cells_Dt"]), min_value=16, max_value=48,
+                                help="32 ≈ 450k células; 20 ≈ 140k (rápido)")
         iters = e2.number_input("Iterações (simpleFoam)", value=int(P0["endTime"]), step=100)
         nproc = e3.number_input("Processos MPI", value=int(P0["nproc"]), min_value=1, max_value=64)
         reuse = st.checkbox("Reutilizar malha se a geometria não mudou", value=True)
-    go = st.button("Executar Simulação CFD", type="primary", width="stretch")
+    sw_rpm = st.multiselect("RPM da varredura", [200, 400, 600, 800, 1000, 1200], default=list(runner.SWEEP_RPM))
+    b1, b2, b3 = st.columns(3)
+    go = b1.button("Executar Simulação CFD", type="primary", width="stretch")
+    go_sweep = b2.button("Varredura de RPM", width="stretch")
+    go_cmp = b3.button("Comparar Início vs. Fim do Fed-Batch", width="stretch", disabled=S["operation_mode"] != "fed_batch")
 
-params = {**P0, **g, **tp, "thermo_model": model, "cells_Dt": int(cells), "RPM": rpm, "endTime": int(iters),
-          "nproc": int(nproc), "vvm": vvm}
-d = cfg.derived(params)
-st.caption(f"v_tip = {d['v_tip']:.2f} m/s  ·  Re = {d['Re']:,.0f}  ·  ν = {d['nu']:.3e} m²/s")
-if d["Re"] < 1e4:
-    re_slot.warning(f"Re = {d['Re']:,.0f} < 10⁴: regime de transição/laminar — fora do regime turbulento em que k-ε com função de parede e o Np de Rushton são válidos.")
-else:
-    re_slot.success(f"Re = {d['Re']:,.0f}: regime turbulento")
-
-
-# ---- execucao --------------------------------------------------------------------------
-def run_solver(bar, label):
-    """simpleFoam em MPI; barra de progresso lendo 'Time = N' do log."""
-    proc = cfg.popen_of(cfg.solver_cmd(params), "log.simpleFoam")
-    while proc.poll() is None:
-        try:
-            it = re.findall(r"^Time = (\d+)", open(os.path.join(ROOT, "log.simpleFoam")).read(), re.M)
-            if it:
-                bar.progress(min(int(it[-1]) / params["endTime"], 1.0), text=f"{label}: iteração {it[-1]}/{params['endTime']}")
-        except OSError:
-            pass
-        time.sleep(1.0)
-    if proc.returncode:
-        raise RuntimeError("simpleFoam falhou (ver log.simpleFoam)")
+params = {**P0, **g, **tp, **fb, **op, "thermo_model": model, "operation_mode": mode, "physics_mode": phys,
+          "RPM": rpm, "vvm": vvm, "cells_Dt": int(cells), "endTime": int(iters), "nproc": int(nproc)}
+if mode == "batch":
+    params["V0_L"] = cfg.V_from_HL(params["Dt"], params["HL"])
+sim = cfg.state(params)                                   # estado efetivamente simulado (HL/composicao de t0 ou tf)
+d = cfg.derived(sim)
+st.caption(f"v_tip = {d['v_tip']:.2f} m/s · Re = {d['Re']:,.0f} · ν = {d['nu']:.3e} m²/s · HL = {sim['HL'] * 1e3:.1f} mm "
+           f"({cfg.V_from_HL(sim['Dt'], sim['HL']):.2f} L)")
+(st.warning if d["Re"] < 1e4 else st.success)(
+    f"Re = {d['Re']:,.0f}: " + ("transição/laminar — fora do regime turbulento do k-ε e dos Np de literatura." if d["Re"] < 1e4 else "regime turbulento"))
 
 
-def pipeline():
-    steps = ["Malha", "Decomposição", "Solver MPI", "Reconstrução", "KPIs", "Figuras e vídeo"]
-    status = st.status("Executando...", expanded=True)
+# ---------------------------------------------------------------- execucao
+def execute(fn, *args):
+    errs = cfg.validate(sim)
+    if errs:
+        st.error("Parâmetros inválidos: " + "; ".join(errs))
+        return None
     bar = st.progress(0.0)
-
-    def step(i):
-        status.update(label=f"Etapa {i + 1}/{len(steps)}: {steps[i]}")
-        bar.progress(i / len(steps), text=steps[i])
-
-    step(0)
-    if reuse and build_mesh.mesh_ready(params):
-        build_mesh.build(params, run=False)
-        build_mesh.clean_run()
-        status.write("Malha reutilizada (geometria inalterada).")
-    else:
-        meta = build_mesh.build(params)
-        status.write(f"Malha: {meta['cells']:,} células, não-ortogonalidade máx. {meta['maxNonOrtho']:.1f}°")
-    step(1)
-    cfg.run_of("decomposePar -force", "log.decomposePar")
-    step(2)
-    run_solver(bar, steps[2])
-    step(3)
-    cfg.run_of("reconstructPar -latestTime", "log.reconstructPar")
-    step(4)
-    subprocess.run([PY, "post_process.py", "--kpis"], cwd=ROOT, check=True, capture_output=True)
-    step(5)
-    subprocess.run(["python3", "post_process.py", "--figures"], cwd=ROOT, check=True, capture_output=True)
-    subprocess.run(["xvfb-run", "-a", PY, "post_process.py", "--video"], cwd=ROOT, check=True, capture_output=True)
-    bar.progress(1.0, text="Concluído")
-    status.update(label="Concluído", state="complete", expanded=False)
-
-
-if go:
     try:
-        errs = cfg.validate(params)
-        if errs:
-            st.error("Parâmetros inválidos: " + "; ".join(errs))
-        else:
-            pipeline()
-    except Exception as e:                                           # mostra o FOAM FATAL na tela
+        out = fn(*args, progress=lambda f, t: bar.progress(min(max(f, 0.0), 1.0), text=t))
+        bar.progress(1.0, text="Concluído")
+        return out
+    except Exception as e:
         st.error(f"Falha: {e}")
         if isinstance(e, subprocess.CalledProcessError):
             st.code((e.stderr or b"").decode()[-1500:])
 
-# ---- resultados ------------------------------------------------------------------------
-def dl(label, path, mime):
-    st.download_button(label, open(path, "rb").read(), os.path.basename(path), mime)
 
+if go:
+    execute(lambda progress: runner.run_case(sim, progress, reuse))
+if go_sweep:
+    execute(lambda progress: runner.rpm_sweep(sim, sorted(sw_rpm), progress))
+if go_cmp:
+    execute(lambda progress: runner.fed_batch_compare(params, progress))
 
-if os.path.exists(RESULTS):
-    r = json.load(open(RESULTS))
-    st.subheader("Resultados")
-    st.caption(f"Fluido da simulação: {r.get('fluid', '')}")
-    st.markdown("**Hidrodinâmica**")
-    k = st.columns(5)
-    ok = NP_RANGE[0] <= r["Np"] <= NP_RANGE[1]
-    k[0].metric("Np", f"{r['Np']:.2f}", "na faixa 8,5–10" if ok else "fora de 8,5–10", delta_color="normal" if ok else "inverse")
-    k[1].metric("Potência P", f"{r['P']:.2f} W")
-    k[2].metric("P/V", f"{r['P_V']:.0f} W/m³", f"{r['P_m']:.2f} W/kg", delta_color="off")
-    k[3].metric("max |U|", f"{r['U_max']:.2f} m/s", f"{r['U_max'] / r['v_tip']:.2f} × v_tip", delta_color="off")
-    k[4].metric("⟨ε⟩ volumétrico", f"{r['eps_avg']:.2f} m²/s³")
-    st.markdown("**Engenharia de bioprocesso** (P/V sem aeração; ε do RANS)")
-    b = st.columns(6)
-    b[0].metric("θ95 (Nienow)", f"{r['theta95']:.2f} s")
-    b[1].metric("γ̇ = √(ε/ν)", f"{r['gamma_dot']:.0f} s⁻¹")
-    b[2].metric("η Kolmogorov", f"{r['eta_K_um']:.1f} µm")
-    b[3].metric("d32 descarga", f"{r['d32_discharge_mm']:.2f} mm", f"d_max {r['dmax_discharge_mm']:.2f} mm", delta_color="off")
-    b[4].metric("d32 médio", f"{r['d32_mean_mm']:.2f} mm")
-    b[5].metric("kLa (Van't Riet)", f"{r['kLa_h']:.0f} h⁻¹", r["kLa_regime"], delta_color="off")
-    st.caption(f"Torque: pressão {r['Mz_pressure']:.4f} + viscoso {r['Mz_viscous']:.4f} N·m")
-    v1, v2, v3, v4 = st.tabs(["Figura Estilo Artigo (300 DPI)", "Perfis Radiais", "Animação 3D (.mp4)", "Tabela & JSON"])
-    with v1:
-        if os.path.exists(FIG_PUB):
-            st.image(FIG_PUB, width="stretch")
-            dl("Baixar biostat_publication.png", FIG_PUB, "image/png")
-    with v2:
-        if os.path.exists(FIG_PROF):
-            st.image(FIG_PROF, width=800)
-            dl("Baixar biostat_radial_profiles.png", FIG_PROF, "image/png")
-    with v3:
-        if os.path.exists(VIDEO):
-            st.video(VIDEO)
-            dl("Baixar biostat_flow.mp4", VIDEO, "video/mp4")
-    with v4:
-        st.dataframe({"Grandeza": list(r), "Valor": [str(x) for x in r.values()]}, width="stretch", hide_index=True)
-        st.json(r, expanded=False)
-        dl("Baixar results.json", RESULTS, "application/json")
+ui.show_results(params)

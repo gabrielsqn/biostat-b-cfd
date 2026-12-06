@@ -12,3 +12,12 @@ __pycache__/
 [1-9]*/
 biostat_publication.png
 biostat_radial_profiles.png
+system/snappySteps
+system/snappyGeometry
+system/snappyRefSurfaces
+system/snappyRefRegions
+twophase/
+*.csv
+biostat_multiphase.png
+biostat_rpm_sweep.png
+results_*.json

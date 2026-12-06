@@ -16,24 +16,14 @@ FoamFile
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 // Niveis (h0 = Dt/cells_Dt ~ 4 mm):  L1 = h0/2   L2 = h0/4
-// Coordenadas vem de geometryParams (build_mesh.py); nada hardcoded aqui.
+// Superficies, niveis e regioes vem de snappyGeometry/snappyRefSurfaces/snappyRefRegions (build_mesh.py): 1-2 turbinas, 0-4 chicanas, aspersor.
 #include "geometryParams"
 
-castellatedMesh true;
-snap            true;
-addLayers       true;
+#include "snappySteps"                 // gerado por build_mesh.py: castellatedMesh / snap / addLayers (two_phase: so castellated)
 
 geometry
 {
-    wall.stl      { type triSurfaceMesh; name wall; }
-    baffles.stl   { type triSurfaceMesh; name baffles; }
-    impellers.stl { type triSurfaceMesh; name impellers; }     // 2 Rushton + eixo
-    mrfZone.stl   { type triSurfaceMesh; name mrfZone; }
-
-    core1 { type searchableCylinder; point1 (0 0 $core1lo); point2 (0 0 $core1hi); radius $coreR; }
-    core2 { type searchableCylinder; point1 (0 0 $core2lo); point2 (0 0 $core2hi); radius $coreR; }
-    jet1  { type searchableCylinder; point1 (0 0 $jet1lo);  point2 (0 0 $jet1hi);  radius $jetR; }
-    jet2  { type searchableCylinder; point1 (0 0 $jet2lo);  point2 (0 0 $jet2hi);  radius $jetR; }
+    #include "snappyGeometry"          // gerado por build_mesh.py: wall, baffles, impellers, mrfZone, sparger, core/jet
 }
 
 castellatedMeshControls
@@ -48,25 +38,14 @@ castellatedMeshControls
 
     refinementSurfaces
     {
-        wall      { level (1 1); patchInfo { type wall; } }
-        baffles   { level (2 2); patchInfo { type wall; } }
-        impellers { level (3 3); patchInfo { type wall; } }
-        mrfZone
-        {
-            level (1 1);
-            cellZone mrfZone;  faceZone mrfZone;
-            cellZoneInside inside;  faceType internal;
-        }
+        #include "snappyRefSurfaces"
     }
 
     resolveFeatureAngle 30;
 
     refinementRegions
     {
-        core1 { mode inside; levels ((1E15 2)); }
-        core2 { mode inside; levels ((1E15 2)); }
-        jet1  { mode inside; levels ((1E15 1)); }
-        jet2  { mode inside; levels ((1E15 1)); }
+        #include "snappyRefRegions"
     }
 
     locationInMesh ($locX $locY $locZ);

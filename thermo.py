@@ -102,3 +102,17 @@ UI = dict(T_C=("Temperatura [°C]", 0.0, 60.0, 0.5), glycerol_wt=("Glicerol [% m
 def compute(model, params):
     """Roda MODELS[model] com INPUTS preenchidos por 'params' (aceita o dict de parametros inteiro)."""
     return MODELS[model]({k: params.get(k, v) for k, v in INPUTS.items()})
+
+
+# ---- presets de cultivo (Komagataella phaffii): so dados, aplicados pela UI sobre os parametros ---------
+PRESETS = {
+    "1 · Batch BMGY (30 °C, 4 % glicerol, 1,8 L)": dict(
+        operation_mode="batch", thermo_model="bmgy_bmmy_medium", T_C=30.0, glycerol_wt=4.0, methanol_wt=0.0,
+        salts_gL=40.0, biomass_gL=0.0, V0_L=1.8),
+    "2 · Fed-Batch BMMY, início da indução (28 °C, 0,5 % MeOH, 40 g/L, 1,2 L)": dict(
+        operation_mode="fed_batch", thermo_model="high_cell_broth", T_C=28.0, glycerol_wt=0.0, methanol_wt=0.5,
+        salts_gL=40.0, biomass_gL=40.0, V0_L=1.2, Vf_L=1.9, methanol_wt_f=1.0, biomass_gL_f=100.0),
+    "3 · Fed-Batch BMMY alta densidade (28 °C, 1,0 % MeOH, 100 g/L, 1,9 L)": dict(
+        operation_mode="fed_batch", thermo_model="high_cell_broth", T_C=28.0, glycerol_wt=0.0, methanol_wt=1.0,
+        salts_gL=40.0, biomass_gL=100.0, V0_L=1.9, Vf_L=1.9, methanol_wt_f=1.0, biomass_gL_f=100.0),
+}

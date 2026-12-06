@@ -50,3 +50,16 @@ metanol-agua aproximado; sais reduzem sigma como proxy empirico; Re < 1e4 gera a
   volumetrico de cisalhamento/tensao com % do volume abaixo de 0.5 Pa) e `biostat_radial_profiles.png` (u_r, u_z / v_tip em z = C1, C2).
 - `app.py`: abas Vaso & Impelidores (croqui ao vivo + razoes adimensionais), Pacote Termodinamico & Fluido, Operacao & Solver;
   resultados em cartoes (hidrodinamica / bioprocesso) e abas Figura, Perfis, Animacao, Tabela & JSON, cada uma com download.
+
+## Modularidade, bifasico e regimes (turno 5)
+- **Geometria** (`config.DEFAULTS`): `n_impellers` 1/2, `impeller_type` rushton | pitched_blade (45°), `n_blades` 3/4/6/8, `n_baffles` 0/3/4,
+  `sparger_diameter_mm`/`sparger_height_mm` (anel quadrado; topo = patch `sparger_inlet`, so em `two_phase`). `build_mesh.py` gera STLs, zona MRF e includes do snappy.
+- **Euler-Euler** (`twophase.py`, `physics_mode=two_phase`): `twoPhaseEulerFoam`, agua com rho/mu/sigma de `thermo`, ar disperso com d32 (Hinze ou `bubble_d_mm`),
+  arrasto SchillerNaumann | Tomiyama (`TomiyamaCorrelated`, A=24), dispersao turbulenta LopezDeBertodano, MRF, vazao de gas por vvm, degaseificacao no topo.
+  `post_process.py`: holdup global, kLa local de Higbie, `biostat_multiphase.png` (300 DPI).
+  *Limitacoes*: malha castellated (sem snap/camadas) porque o solver diverge em malhas ajustadas; MRF atua nas duas fases; custo de horas por segundo fisico;
+  isotermico (Cv alto); d32 constante (sem balanco populacional); tempos curtos nao convergem o campo de gas.
+- **Batch / Fed-Batch**: `operation_mode`, V0/Vf -> HL0/HLf, ponto e vazao de alimentacao, tempo de micromistura no ponto; `runner.fed_batch_compare` simula t0 e tf.
+  Presets de *K. phaffii* em `thermo.PRESETS` (botoes na aba 2).
+- **Varredura de RPM**: `runner.rpm_sweep` (malha reutilizada) -> `biostat_rpm_sweep.csv/png`.
+- Testes: `python3 -m pytest tests -q`.

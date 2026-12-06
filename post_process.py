@@ -25,6 +25,7 @@ pv.OFF_SCREEN = True
 warnings.filterwarnings("ignore", message="Mean of empty slice")
 RESULTS, VIDEO = os.path.join(ROOT, "results.json"), os.path.join(ROOT, "biostat_flow.mp4")
 FIG_PUB, FIG_PROF = os.path.join(ROOT, "biostat_publication.png"), os.path.join(ROOT, "biostat_radial_profiles.png")
+FIG_MULTI, FIG_SWEEP, CSV_SWEEP = (os.path.join(ROOT, f) for f in ("biostat_multiphase.png", "biostat_rpm_sweep.png", "biostat_rpm_sweep.csv"))
 
 
 def blocks(mb):
@@ -37,17 +38,34 @@ def blocks(mb):
             yield k, b
 
 
-def load_case(time=None):
-    """(malha interna, {'wall','baffles','impellers'}) no tempo pedido (default: ultimo)."""
-    foam = os.path.join(ROOT, "biostat.foam")
+def load_case(time=None, case=ROOT):
+    """(malha interna, {'wall','baffles','impellers'}) no tempo pedido (default: ultimo) do caso 'case'."""
+    foam = os.path.join(case, "biostat.foam")
     open(foam, "a").close()
     r = pv.OpenFOAMReader(foam)
     r.enable_all_patch_arrays()
-    r.set_active_time_value(time if time is not None else r.time_values[-1])
+    t = time if time is not None else r.time_values[-1]
+    r.set_active_time_value(t)
     found = dict(blocks(r.read()))
     internal = next(v for k, v in found.items() if k.endswith("internalMesh"))
-    patches = {n: next(v for k, v in found.items() if k.split("/")[-1].startswith(n)) for n in ("wall", "baffles", "impellers")}
-    patches = {n: (b if isinstance(b, pv.PolyData) else b.extract_surface()) for n, b in patches.items()}
+    internal.field_data["t"] = [t]
+    patches = {}
+    for n in ("wall", "baffles", "impellers"):                           # baffles pode nao existir (n_baffles = 0)
+        b = next((v for k, v in found.items() if k.split("/")[-1].startswith(n)), pv.PolyData())
+        patches[n] = b if isinstance(b, pv.PolyData) else b.extract_surface()
+    return internal, patches
+
+
+def liquid_view(internal, patches, rho):
+    """Caso two_phase: renomeia os campos do liquido para os nomes do monofasico (U, epsilon, nut; p = p_rgh/rho)."""
+    for m, names in ((internal, (("U", "U.water"), ("epsilon", "epsilon.water"))), (patches["impellers"], ())):
+        for new, old in names:
+            for data in (m.cell_data, m.point_data):
+                if old in data:
+                    data[new] = data[old]
+    imp = patches["impellers"]
+    imp.cell_data["p"] = imp.cell_data["p_rgh"] / rho                      # pressao dinamica (hidrostatica nao gera torque em z)
+    imp.cell_data["nut"] = imp.cell_data["nut.water"]
     return internal, patches
 
 
@@ -100,9 +118,39 @@ def bioprocess(p, d, eps, vol, P_V, P_m):
                 vs=vs, kLa_h=float(kla), kLa_regime="coalescente" if coal else "nao-coalescente")
 
 
-def kpis(p, time=None):
-    internal, patches = load_case(time)
+def D_O2(T_C, mu_cP):
+    """Difusividade do O2 no liquido [m2/s]: 2.1e-9 a 30 C em agua, escalada por Stokes-Einstein (T/mu)."""
+    return 2.1e-9 * (T_C + 273.15) / 303.15 * 0.797 / mu_cP
+
+
+def gas_metrics(internal, p, d, eps, vol, d32):
+    """Retencao gasosa global e kLa local (Higbie): kL = 2 sqrt(D/pi) (eps/nu)^(1/4), a = 6 alpha_g / d32."""
+    ag = np.clip(internal.cell_data["alpha.air"], 0, 1)
+    kL = 2 * np.sqrt(D_O2(p["T_C"], d["mu_cP"]) / math.pi) * (np.maximum(eps, 1e-6) / d["nu"]) ** 0.25
+    kla = kL * 6 * ag / d32 * 3600                                        # [1/h] por celula
+    V = vol.sum()
+    return dict(alpha_g_pct=float((ag * vol).sum() / V * 100), alpha_g_max_pct=float(ag.max() * 100), d32_bubble_mm=d32 * 1e3,
+                kLa_higbie_h=float((kla * vol).sum() / V), kL_mean_m_s=float((kL * vol).sum() / V)), kla
+
+
+def feed_zone(internal, p, d, eps_cell):
+    """Alimentacao do fed-batch: eps medio no ponto de dosagem e tempo de micromistura (engulfment) t = 17.3 sqrt(nu/eps)."""
+    R, Di = p["Dt"] / 2, p["Di"]
+    zc = max(cfg.impeller_heights(p))
+    r, z = (0.5 * R, p["HL"] - 3e-3) if p["feed_point"] == "top_surface" else (0.6 * Di, zc)   # superficie a r = R/2 | descarga da turbina superior
+    ang = np.radians(22.5 + 45 * np.arange(8))
+    pts = np.c_[r * np.cos(ang), r * np.sin(ang), np.full(8, z)]
+    e = float(np.mean(eps_cell[internal.find_closest_cell(pts)]))
+    dur = (p["Vf_L"] - p["V0_L"]) * 1e3 / p["F_feed_mLh"]                 # h para ir de V0 a Vf
+    return dict(feed_point=p["feed_point"], eps_feed=e, t_micromix_ms=17.3 * math.sqrt(d["nu"] / e) * 1e3, feed_duration_h=dur)
+
+
+def kpis(p, time=None, out=RESULTS):
+    two = p["physics_mode"] == "two_phase"
     d = cfg.derived(p)
+    internal, patches = load_case(time, cfg.CASE2P if two else ROOT)
+    if two:
+        liquid_view(internal, patches, d["rho"])
     Mp, Mv = torque(internal, patches["impellers"], p)                    # pressao + cisalhamento viscoso
     Mz = Mp + Mv
     P = abs(Mz) * d["omega"]
@@ -116,15 +164,23 @@ def kpis(p, time=None):
                frac_U_gt_1p2vtip=float(vol[umag > 1.2 * d["v_tip"]].sum() / V),
                eps_avg=float((eps * vol).sum() / V), eps_int=float((eps * vol).sum()),
                P_eps=float(d["rho"] * (eps * vol).sum()), cells=int(internal.n_cells),
-               fluid=d["summary"], rho=d["rho"], mu_cP=d["mu_cP"], nu=d["nu"], sigma=d["sigma"])
+               fluid=d["summary"], rho=d["rho"], mu_cP=d["mu_cP"], nu=d["nu"], sigma=d["sigma"],
+               physics_mode=p["physics_mode"], operation_mode=p["operation_mode"], n_impellers=int(p["n_impellers"]),
+               impeller_type=p["impeller_type"], HL=p["HL"], T_C=p["T_C"], RPM=p["RPM"], vvm=p["vvm"])
     res.update(bioprocess(p, d, eps, vol, P / V, P / (d["rho"] * V)))
-    json.dump(res, open(RESULTS, "w"), indent=2)
+    if two:                                                               # Higbie local substitui Van't Riet como kLa principal
+        gm, _ = gas_metrics(internal, p, d, eps, vol, json.load(open(os.path.join(cfg.CASE2P, "meta.json")))["d32_mm"] * 1e-3)
+        res.update(gm, kLa_vantriet_h=res["kLa_h"], kLa_h=gm["kLa_higbie_h"], kLa_regime="Higbie (Euler-Euler)",
+                   t_sim_s=float(internal.field_data["t"][0]))
+    if p["operation_mode"] == "fed_batch":
+        res.update(feed_zone(internal, p, d, eps), fedbatch_state=p["fedbatch_state"])
+    json.dump(res, open(out, "w"), indent=2)
     return res
 
 
 # ---- plano meridional y = 0 (entre chicanas a +-45 graus) ---------------------------------
-def plane_fields(internal, p, nx=520, nz=600):
-    """Amostra o campo numa grade regular XZ em y = 0 -> dict(x, z, ux, uz, eps, mask); mask = fluido."""
+def plane_fields(internal, p, nx=520, nz=600, extra=()):
+    """Amostra o campo numa grade regular XZ em y = 0 -> dict(x, z, ux, uz, eps, mask, + 'extra'); mask = fluido."""
     R, HL = p["Dt"] / 2, p["HL"]
     g = pv.ImageData(dimensions=(nx, 1, nz), spacing=(2 * R / (nx - 1), 1.0, HL / (nz - 1)), origin=(-R, 0, 0))
     s = g.sample(internal)
@@ -132,7 +188,7 @@ def plane_fields(internal, p, nx=520, nz=600):
     U = s["U"].reshape(nz, nx, 3)
     f = lambda a: np.where(ok, a, np.nan)
     return dict(x=np.linspace(-R, R, nx), z=np.linspace(0, HL, nz), ux=f(U[..., 0]), uz=f(U[..., 2]),
-                eps=f(s["epsilon"].reshape(nz, nx)), mask=ok)
+                eps=f(s["epsilon"].reshape(nz, nx)), mask=ok, **{k: f(s[k].reshape(nz, nx)) for k in extra})
 
 
 def render_video(internal, patches, p, out=VIDEO, frames=120, fps=20, size=(960, 960)):
@@ -153,7 +209,8 @@ def render_video(internal, patches, p, out=VIDEO, frames=120, fps=20, size=(960,
     pl = pv.Plotter(off_screen=True, window_size=list(size))
     pl.set_background("white", top="#dfe7ee")
     pl.add_mesh(patches["wall"], color="#9ec5e8", opacity=0.08, smooth_shading=True)
-    pl.add_mesh(patches["baffles"], color="#7d8b99", opacity=0.6)
+    if patches["baffles"].n_points:
+        pl.add_mesh(patches["baffles"], color="#7d8b99", opacity=0.6)
     pl.add_mesh(patches["impellers"], color="#c9ced4", smooth_shading=True, specular=1.0, specular_power=60)
     pl.add_mesh(sl, scalars="|U|", cmap="viridis", clim=(0, vt), show_edges=False,
                 scalar_bar_args=dict(title="|U| [m/s]", n_labels=5, fmt="%.2f", vertical=True, color="black"))
@@ -248,10 +305,71 @@ def figure_profiles(internal, p, out=FIG_PROF):
     return out
 
 
+def figure_multiphase(internal, p, out=FIG_MULTI):
+    """Mapa meridional (y = 0) de alpha_g [%] e kLa local de Higbie [1/h] (two_phase)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import LogNorm
+    d, R = cfg.derived(p), p["Dt"] / 2
+    vol = internal.compute_cell_sizes(length=False, area=False, volume=True).cell_data["Volume"]
+    d32 = json.load(open(os.path.join(cfg.CASE2P, "meta.json")))["d32_mm"] * 1e-3
+    gm, kla = gas_metrics(internal, p, d, internal.cell_data["epsilon"], vol, d32)
+    internal.cell_data["kLa"] = kla
+    f = plane_fields(internal, p, extra=("alpha.air", "kLa"))
+    ext = [-R * 1e3, R * 1e3, 0, p["HL"] * 1e3]
+    fig, ax = plt.subplots(1, 2, figsize=(11, 5.5), dpi=300)
+    for a in ax:
+        a.set_facecolor("#c8ccd1")
+        a.set_xlabel("x [mm]"); a.set_ylabel("z [mm]")
+    im = ax[0].imshow(100 * f["alpha.air"], origin="lower", extent=ext, cmap="magma", vmin=0, vmax=max(np.nanpercentile(100 * f["alpha.air"], 99.5), 1e-3))
+    fig.colorbar(im, ax=ax[0], fraction=0.046, pad=0.03, label=r"$\alpha_g$ [%]")
+    ax[0].set_title(rf"(a) Retenção gasosa  ($\bar\alpha_g$ = {gm['alpha_g_pct']:.2f} %)")
+    k = np.where(f["kLa"] > 0, f["kLa"], np.nan)
+    im = ax[1].imshow(k, origin="lower", extent=ext, cmap="viridis", norm=LogNorm(*np.nanpercentile(k, [1, 99.5])))
+    fig.colorbar(im, ax=ax[1], fraction=0.046, pad=0.03, label=r"$k_La$ local [h$^{-1}$]")
+    ax[1].set_title(rf"(b) $k_La$ de Higbie  (média = {gm['kLa_higbie_h']:.0f} h$^{{-1}}$)")
+    fig.suptitle(f"Euler-Euler ar-líquido  |  {p['RPM']:.0f} rpm, {p['vvm']:g} vvm, d32 = {d32 * 1e3:.2f} mm  |  {d['summary']}", fontsize=9)
+    fig.tight_layout()
+    fig.savefig(out, dpi=300)
+    plt.close(fig)
+    return out
+
+
+def figure_rpm_sweep(rows, out=FIG_SWEEP, csv=CSV_SWEEP):
+    """rows: lista de dicts (RPM + KPIs). Salva CSV e figura 2x2 (P/V, kLa, theta95, gamma) vs RPM."""
+    import csv as _csv
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    rows = sorted(rows, key=lambda r: r["RPM"])
+    cols = ["RPM", "Np", "P", "P_V", "kLa_h", "theta95", "gamma_dot", "eta_K_um", "d32_discharge_mm", "U_max"]
+    with open(csv, "w", newline="") as fh:
+        w = _csv.writer(fh)
+        w.writerow(cols)
+        w.writerows([[f"{r[c]:.6g}" for c in cols] for r in rows])
+    x = [r["RPM"] for r in rows]
+    fig, ax = plt.subplots(2, 2, figsize=(10, 7), dpi=300, sharex=True)
+    for a, (k, lab) in zip(ax.ravel(), (("P_V", r"$P/V$ [W/m$^3$]"), ("kLa_h", r"$k_La$ [h$^{-1}$]"),
+                                        ("theta95", r"$\theta_{95}$ [s]"), ("gamma_dot", r"$\dot\gamma=\sqrt{\bar\varepsilon/\nu}$ [s$^{-1}$]"))):
+        a.plot(x, [r[k] for r in rows], "o-", color="#3b6ea5")
+        a.set_ylabel(lab); a.grid(alpha=0.3)
+        if k in ("P_V", "kLa_h"):
+            a.set_yscale("log")
+    for a in ax[1]:
+        a.set_xlabel("RPM")
+    fig.suptitle(f"Varredura de RPM  |  {rows[0]['fluid']}", fontsize=9)
+    fig.tight_layout()
+    fig.savefig(out, dpi=300)
+    plt.close(fig)
+    return out
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--kpis", action="store_true")
     ap.add_argument("--video", action="store_true")
+    ap.add_argument("--out", default=RESULTS, help="arquivo de KPIs (default results.json)")
     ap.add_argument("--figures", action="store_true", help="biostat_publication.png + biostat_radial_profiles.png (300 DPI)")
     ap.add_argument("--frames", type=int, default=120)
     ap.add_argument("--time", type=float, default=None, help="iteracao a processar (default: ultima)")
@@ -259,9 +377,14 @@ if __name__ == "__main__":
     params = cfg.load()
     todo = a.kpis or a.video or a.figures
     if a.kpis or not todo:
-        print(json.dumps(kpis(params, a.time), indent=2))
+        print(json.dumps(kpis(params, a.time, a.out), indent=2))
     if a.video or a.figures or not todo:
-        case = load_case(a.time)
+        two = params["physics_mode"] == "two_phase"
+        case = load_case(a.time, cfg.CASE2P if two else ROOT)
+        if two:
+            liquid_view(*case, cfg.derived(params)["rho"])
+            if a.figures or not todo:
+                print(figure_multiphase(case[0], params))
         if a.figures or not todo:
             print(figure_publication(case[0], params), figure_profiles(case[0], params))
         if a.video or not todo:
