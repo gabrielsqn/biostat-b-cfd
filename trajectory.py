@@ -78,7 +78,7 @@ def interpolate(frames, n=25):
 
 def o2_sat_mgL(T_C):
     """Saturacao de O2 do ar em agua a 1 atm [mg/L] (ajuste polinomial; sem correcao de sais/metanol). Mantida por compatibilidade."""
-    return 14.652 - 0.41022 * T_C + 0.007991 * T_C ** 2 - 0.000077774 * T_C ** 3
+    return bioprocess.o2_saturation_mmolL(T_C, 1.01325) * 32.0
 
 
 def _interp1(ts, ys, t):

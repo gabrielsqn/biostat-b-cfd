@@ -116,10 +116,10 @@ T, DO, KLA, X, QO2 = 30.0, 30.0, 120.0, 40.0, 2.5
 cstar = bioprocess.o2_saturation_mmolL(T)
 otr = KLA * cstar * (1 - DO / 100)
 our = bioprocess.qO2("k_phaffii", "default", "constant", QO2) * X
-add("4", "C* (O₂ no ar, 30 °C)", 0.2357, cstar, 2.0, "mmol/L", "bioprocess.py", "referência: 7,56 mg/L (Benson & Krause) ÷ 32; o ajuste polinomial do código dá 7,44 mg/L")
-add("4", "OTR = kLa (C* − C_L)", 19.8, otr, 2.0, "mmol/(L·h)", "bioprocess.py", f"kLa = {KLA:g} 1/h, DO = {DO:g} %")
+add("4", "C* (O₂ no ar, 30 °C)", 0.2357, cstar, 0.5, "mmol/L", "bioprocess.py", "referência: 7,56 mg/L (tabela padrão) ÷ 32; código usa Benson & Krause (1984)")
+add("4", "OTR = kLa (C* − C_L)", 19.8, otr, 0.5, "mmol/(L·h)", "bioprocess.py", f"kLa = {KLA:g} 1/h, DO = {DO:g} %")
 add("4", "OUR = qO₂·X", 100.0, our, 0.01, "mmol/(L·h)", "bioprocess.py")
-add("4", "OTR/OUR", 0.20, otr / our, 3.0, "–", "bioprocess.py", "< 1 → limitação global de O₂")
+add("4", "OTR/OUR", 0.20, otr / our, 1.0, "–", "bioprocess.py", "< 1 → limitação global de O₂")
 P4 = dict(B1, thermo_model="manual", operation_mode="fed_batch", n_impellers=1, V0_L=1.2, Vf_L=1.9, T_C=30.0, biomass_gL=40.0, biomass_gL_f=40.0)
 fr4 = [dict(t_h=0.0, V_L=1.2, biomass_gL=40.0, methanol_wt=0.0, glycerol_wt=0.0, T_C=30.0, RPM=800.0, vvm=1.0),
        dict(t_h=10.0, V_L=1.9, biomass_gL=40.0, methanol_wt=0.0, glycerol_wt=0.0, T_C=30.0, RPM=800.0, vvm=1.0)]

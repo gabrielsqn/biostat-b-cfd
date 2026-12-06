@@ -42,9 +42,10 @@ def qO2(organism="k_phaffii", substrate="default", mode="constant", value=3.0, X
 
 
 def o2_saturation_mmolL(T_C, P_bar=1.013, y_O2=0.2095, salts_gL=0.0):
-    """C* [mmol/L]: ar a 1 atm em agua (polinomio em T) x pressao total x fracao de O2 no gas. Henry linear.
+    """C* [mmol/L]: ar a 1 atm em agua (Benson & Krause 1984) x pressao total x fracao de O2 no gas. Henry linear.
     Sais/organicos NAO sao corrigidos (sem dado de Setschenow do meio): reportado em 'caveats'."""
-    c_air = 14.652 - 0.41022 * T_C + 0.007991 * T_C ** 2 - 0.000077774 * T_C ** 3          # mg/L, ar, 1 atm (0.2095 O2)
+    T = T_C + 273.15                                          # Benson & Krause (1984), ar umido a 1 atm [mg/L]; reproduz as tabelas padrao (7,56 mg/L a 30 C)
+    c_air = math.exp(-139.34411 + 1.575701e5 / T - 6.642308e7 / T ** 2 + 1.243800e10 / T ** 3 - 8.621949e11 / T ** 4)
     cstar = c_air / 32.0 * (P_bar / 1.01325) * (y_O2 / 0.2095)
     return cstar
 

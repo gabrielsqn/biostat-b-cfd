@@ -65,14 +65,21 @@ def simulate(feeds, V0_L, S0=None, X_of_t=None, qS=None, t_end=10.0, n=60, Vmax_
     m = {s: S0.get(s, 0.0) * V0_L for s in subs}            # massa de substrato no reator [g]
     fed = {s: 0.0 for s in subs}
     V, t = V0_L, 0.0
-    grid = sorted({t_end * i / (n - 1) for i in range(n)} | {e[0] for e in ev if e[0] <= t_end})
+    brk = {x for f in feeds for x in (f.get("t_start", 0.0), f.get("t_end")) if x is not None and 0 < x < t_end}      # descontinuidades da vazao
+    grid = sorted({t_end * i / (n - 1) for i in range(n)} | {e[0] for e in ev if e[0] <= t_end} | brk)
     ei = 0
 
+    win = [0.0, 0.0]                                             # subpasso corrente [a, b]: vazao avaliada no INTERIOR (limite lateral), nunca na descontinuidade
+
+    def rate(f, tt):
+        eps = 1e-9 * (win[1] - win[0])
+        return rate_mLh(f, min(max(tt, win[0] + eps), win[1] - eps))
+
     def deriv(tt, V_, m_):
-        dV = sum(rate_mLh(f, tt) for f in feeds) * 1e-3
+        dV = sum(rate(f, tt) for f in feeds) * 1e-3
         dm = {s: 0.0 for s in subs}
         for f in feeds:
-            dm[f.get("substrate", "methanol")] += rate_mLh(f, tt) * 1e-3 * f.get("Sf", 0.0)
+            dm[f.get("substrate", "methanol")] += rate(f, tt) * 1e-3 * f.get("Sf", 0.0)
         for s in subs:
             dm[s] -= qS.get(s, 0.0) * X_of_t(tt) * V_
         return dV, dm
@@ -80,7 +87,7 @@ def simulate(feeds, V0_L, S0=None, X_of_t=None, qS=None, t_end=10.0, n=60, Vmax_
     def record(tt):
         out["t"].append(tt)
         out["V_L"].append(V)
-        out["F_mLh"].append(sum(rate_mLh(f, tt) for f in feeds))
+        out["F_mLh"].append(sum(rate_mLh(f, tt) for f in feeds))     # vazao pontual (no instante registrado)
         for s in subs:
             out["S"][s].append(max(m[s], 0.0) / V)
             out["fed_g"][s].append(fed[s])
@@ -91,6 +98,7 @@ def simulate(feeds, V0_L, S0=None, X_of_t=None, qS=None, t_end=10.0, n=60, Vmax_
         k = max(1, int(math.ceil(h_tot / 0.05)))
         h = h_tot / k
         for _ in range(k):                                       # RK4 por subpasso
+            win[0], win[1] = t, t + h
             k1 = deriv(t, V, m)
             k2 = deriv(t + h / 2, V + h / 2 * k1[0], {s: m[s] + h / 2 * k1[1][s] for s in subs})
             k3 = deriv(t + h / 2, V + h / 2 * k2[0], {s: m[s] + h / 2 * k2[1][s] for s in subs})
@@ -101,7 +109,7 @@ def simulate(feeds, V0_L, S0=None, X_of_t=None, qS=None, t_end=10.0, n=60, Vmax_
                 m[s] = max(m[s] + dm, 0.0)
             for f in feeds:                                      # massa alimentada acumulada (trapezio da vazao)
                 s = f.get("substrate", "methanol")
-                fed[s] += 0.5 * (rate_mLh(f, t) + rate_mLh(f, t + h)) * h * 1e-3 * f.get("Sf", 0.0)
+                fed[s] += 0.5 * (rate(f, t) + rate(f, t + h)) * h * 1e-3 * f.get("Sf", 0.0)
             t += h
         if ei < len(ev) and ev[ei][0] <= tn + 1e-12:
             record(tn)                                           # valor antes do salto (degrau explicito na serie)
