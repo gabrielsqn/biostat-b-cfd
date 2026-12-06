@@ -1,0 +1,39 @@
+name: verificacao-numerica
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths: ["scripts/**", ".github/workflows/verificacao.yml", "*.py", "web/**", "tests/**", "requirements.txt"]
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: Dependências Python
+        run: pip install -r requirements.txt pytest
+      - name: Testes unitários
+        run: python -m pytest tests -q
+      - name: Benchmarks numéricos (Esperado × Calculado)
+        run: python scripts/benchmarks.py
+      - name: UI em Chromium headless
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+          BIOSTAT_DB=/tmp/ui.db nohup python server.py --port 8765 > server.log 2>&1 &
+          sleep 5
+          node scripts/ui_check.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: relatorios
+          path: |
+            benchmark_report.md
+            benchmark_report.json
+            ui_report.md
+            ui_m5_invalid.png
+            server.log

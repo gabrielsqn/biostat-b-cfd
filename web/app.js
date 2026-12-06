@@ -333,7 +333,8 @@ const STAT = { ok: ["ok", "calculado"], out_of_domain: ["warn", "fora do domíni
 VIEWS.twin = async () => {
   if (!S.traj) { const dur = Math.max((S.p.Vf_L - S.p.V0_L) * 1e3 / S.p.F_feed_mLh, 1); const a = { t_h: 0, V_L: S.p.V0_L, biomass_gL: S.p.biomass_gL, methanol_wt: S.p.methanol_wt, glycerol_wt: S.p.glycerol_wt, T_C: S.p.T_C, RPM: S.p.RPM, vvm: S.p.vvm };
     S.traj = { frames: [a, { ...a, t_h: dur, V_L: S.p.Vf_L, biomass_gL: S.p.biomass_gL_f, methanol_wt: S.p.methanol_wt_f }], qO2: 3, DO: 30, pos: 0,
-               useFeed: false, feed: { substrate: "methanol", strategy: "constant", F0: S.p.F_feed_mLh, a: 0, k: 0.05, Sf: 790, pulses: "10:50, 20:50" }, qmode: "constant", organism: "k_phaffii", qS: 0 }; }
+               useFeed: S.p.operation_mode === "fed_batch", lastMode: S.p.operation_mode, feed: { substrate: "methanol", strategy: "constant", F0: S.p.F_feed_mLh, a: 0, k: 0.05, Sf: 790, pulses: "10:50, 20:50" }, qmode: "constant", organism: "k_phaffii", qS: 0 }; }
+  if (S.traj.lastMode !== S.p.operation_mode) { S.traj.lastMode = S.p.operation_mode; S.traj.useFeed = S.p.operation_mode === "fed_batch"; }   // fed_batch => balanço de massa ligado por padrão
   S.bio ||= await api("/api/bioprocess").catch(() => ({ organisms: {}, substrates: [] }));
   const T = S.traj, cols = [["t_h", "t [h]"], ["V_L", "V [L]"], ["biomass_gL", "X [g/L]"], ["methanol_wt", "MeOH [%]"], ["glycerol_wt", "Glic. [%]"], ["T_C", "T [°C]"], ["RPM", "rpm"], ["vvm", "vvm"]];
   const F = T.feed, opt = (v, t, cur) => `<option value="${v}" ${cur === v ? "selected" : ""}>${t}</option>`;
@@ -358,7 +359,7 @@ VIEWS.twin = async () => {
   $$("[data-fi]").forEach(i => i.oninput = () => T.frames[+i.dataset.fi][i.dataset.fk] = parseFloat(i.value));
   $$("[data-rm]").forEach(b => b.onclick = () => { T.frames.splice(+b.dataset.rm, 1); VIEWS.twin(); });
   $("#addf").onclick = () => { const l = T.frames[T.frames.length - 1]; T.frames.push({ ...l, t_h: l.t_h + 10 }); VIEWS.twin(); };
-  $("#fstr").onchange = e => { F.strategy = e.target.value; keep(); VIEWS.twin(); }; $("#qmode").onchange = e => { T.qmode = e.target.value; keep(); VIEWS.twin(); };
+  $("#fstr").onchange = e => { F.strategy = e.target.value; keep(); T.useFeed = true; VIEWS.twin(); }; $("#qmode").onchange = e => { T.qmode = e.target.value; keep(); VIEWS.twin(); };
   const keep = () => { T.useFeed = $("#usef").checked; F.substrate = $("#fsub").value; F.F0 = +$("#ff0").value; F.Sf = +$("#fsf").value; T.qS = +$("#fqs").value; T.DO = +$("#dopct").value;
     if ($("#fa")) F.a = +$("#fa").value; if ($("#fk")) F.k = +$("#fk").value; if ($("#fpl")) F.pulses = $("#fpl").value; if ($("#qo2")) T.qO2 = +$("#qo2").value; if ($("#qorg")) T.organism = $("#qorg").value; };
   $("#trun").onclick = async () => { keep(); $("#terr").innerHTML = "";
