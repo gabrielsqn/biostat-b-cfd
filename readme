@@ -1,9 +1,53 @@
+# Biostat Hydrodynamic Intelligence Platform
+
+Plataforma modular de caracterização hidrodinâmica de biorreatores agitados (primeiro equipamento: Biostat B 2 L), com
+calculadora analítica instantânea, motor CFD (OpenFOAM v1912, mono e bifásico), predição, dados experimentais e
+trajetória dinâmica do cultivo. A interface é independente do motor de cálculo.
+
+    pip install -r requirements.txt
+    python3 server.py              # http://127.0.0.1:8000   (API FastAPI + SPA em web/)
+    python3 -m pytest tests -q     # 41 testes, sem OpenFOAM
+
+## Arquitetura
+
+| módulo | arquivos | papel |
+|---|---|---|
+| M0 Equipamento e meio | `config.py`, `equipment.py`, `thermo.py` | geometria com procedência (informada/estimada/assumida), alturas e volumes separados (vaso, líquido, internos, trabalho), biblioteca de configurações, propriedades do meio, reologia |
+| M1 Analítico | `analytic.py` | Re, Np, P, P/V, θ95, Nq, kLa, retenção, d32 com método, referência, faixa de validade e confiança; níveis 1 (equações), 2 (correlações), 3 (calibrado) |
+| M2 CFD | `build_mesh.py`, `twophase.py`, `post_process.py`, `mixing.py`, `runner.py` | malha, simpleFoam / twoPhaseEulerFoam, potência por impelidor, estatísticas de velocidade, Nq, traçador para θ95 |
+| M3 Predição | `surrogate.py`, `/api/sensitivity` | sensibilidade instantânea; Gaussian Process nas execuções CFD com LOO e recusa de extrapolação |
+| M4 Experimental | `experimental.py` | CSV de ensaios, viés/MAPE/IC, calibração multiplicativa (nível 3) |
+| M5 Processo | `trajectory.py` | pontos-chave → propriedades → hidrodinâmica → OTR × OUR |
+| Qualidade e rastreio | `checks.py`, `store.py`, `provenance.py` | consistência, convergência, verificação, validação; SQLite com versão do OpenFOAM, commit, malha, tempo |
+
+Todo indicador carrega sua **origem**: `cfd` (campo resolvido), `derivado` (calculado do campo), `correlacao` (empírica),
+`analitico` (equação/balanço), `modelo` (termodinâmico). Resultados nunca são apresentados sem essa classificação.
+
+## Mudanças de rigor (auditoria)
+
+- `P/V` usa o volume de líquido da malha; o painel confere V_malha × V_trabalho (geométrico − internos) e falha acima de 6 %.
+- Resultados armazenam o hash das entradas; a UI avisa quando os parâmetros atuais não correspondem à última simulação.
+- Balanço de energia ε̄ × P/(ρV) é verificado e explicado (k-ε não inclui a dissipação viscosa média nem a de parede).
+- θ95 por traçador (scalarTransportFoam, campo congelado, critério global de 5 %) com difusividade turbulenta uniforme em duas
+  variantes (intervalo) e esquema upwind (viés favorável à mistura): estimativa inferior, sensibilidade à malha não avaliada.
+- Potência e torque por impelidor; |U| absoluto, médio, componentes cilíndricas, volume em baixa circulação, percentis de γ̇, η_K (P99), Nq por fluxo radial.
+- Sem nota única de qualidade: quatro dimensões, “não avaliado” quando falta ensaio.
+
+## Limitações conhecidas
+
+CAD arbitrário não é importado (a geometria é paramétrica); orifícios do aspersor não são resolvidos (anel com entrada no topo);
+bifásico usa malha *castellated*, d32 constante, isotérmico, horas de CPU por segundo físico; kLa/retenção por correlação são
+extrapoladas em caldo denso; o substituto só é útil após várias execuções CFD; o tempo de mistura por traçador não substitui medição.
+
+---
+
+(Histórico do caso CFD base e das camadas anteriores)
+
 # Biostat B 2 L - CFD hidrodinamico parametrico (OpenFOAM v1912)
 
 Tanque completo (360 graus), 2 turbinas Rushton + eixo, 4 chicanas, MRF, simpleFoam + realizableKE.
 Sem setor periodico, sem cyclicAMI e sem functionObjects (evita o erro "sha1" do v1912 do Ubuntu).
 
-    streamlit run app.py        # interface: parametros -> malha -> solver MPI -> KPIs -> video
     ./Allrun [RPM=600 ...]      # mesma coisa sem interface;  ./Allclean limpa o caso
 
 | arquivo | funcao |
@@ -11,7 +55,7 @@ Sem setor periodico, sem cyclicAMI e sem functionObjects (evita o erro "sha1" do
 | `config.py` | valores padrao (`DEFAULTS`), `params.json`, validacao, execucao do OpenFOAM/MPI |
 | `build_mesh.py` | STLs + `system/geometryParams` (macros) + omega/nu/k0/eps0 + blockMesh/snappyHexMesh/checkMesh |
 | `post_process.py` | torque (pressao + cisalhamento no patch `impellers`), P, Np, P/V, Re, epsilon; video `biostat_flow.mp4` |
-| `app.py` | interface Streamlit |
+| `server.py` + `web/` | API FastAPI e interface (substitui o Streamlit) |
 
 Dicionarios OpenFOAM sao arquivos normais (`system/`, `constant/`, `0/`); coordenadas vem de `$macros`.
 Requisitos: OpenFOAM v1912 (`/usr/share/openfoam`, override com `OF_BASHRC`), `openmpi`, `xvfb`, `pip install -r requirements.txt`.
@@ -48,8 +92,6 @@ metanol-agua aproximado; sais reduzem sigma como proxy empirico; Re < 1e4 gera a
   (passo 0.8-1.5 mm, `max_length` 0.22 m) a partir de grade simetrica fora do eixo; viridis 0..v_tip, camera em vai-e-volta de +-65 graus.
 - `--figures`: `biostat_publication.png` (3 paineis 18x5.5 in, 300 DPI: |U|/v_tip + streamplot, epsilon log, histograma
   volumetrico de cisalhamento/tensao com % do volume abaixo de 0.5 Pa) e `biostat_radial_profiles.png` (u_r, u_z / v_tip em z = C1, C2).
-- `app.py`: abas Vaso & Impelidores (croqui ao vivo + razoes adimensionais), Pacote Termodinamico & Fluido, Operacao & Solver;
-  resultados em cartoes (hidrodinamica / bioprocesso) e abas Figura, Perfis, Animacao, Tabela & JSON, cada uma com download.
 
 ## Modularidade, bifasico e regimes (turno 5)
 - **Geometria** (`config.DEFAULTS`): `n_impellers` 1/2, `impeller_type` rushton | pitched_blade (45°), `n_blades` 3/4/6/8, `n_baffles` 0/3/4,

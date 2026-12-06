@@ -13,8 +13,11 @@ import sys
 import time
 
 import build_mesh
+import checks
 import config as cfg
+import mixing
 import post_process as pp
+import store
 import twophase
 from config import ROOT
 
@@ -59,15 +62,37 @@ def _solve(p, progress=_noop, reuse=True, lo=0.0, hi=1.0):
     cfg.run_of("reconstructPar -latestTime", "log.reconstructPar", case=case)
 
 
-def run_case(p, progress=_noop, reuse=True, out=pp.RESULTS, figures=True):
-    _solve(p, progress, reuse, 0.0, 0.85)
-    progress(0.85, "KPIs")
+def _run(p, progress, reuse, lo, hi, out, tracer=False, label=""):
+    """solve + KPIs + convergencia + (tracador) + registro no banco. Retorna results (dict)."""
+    t0 = time.time()
+    _solve(p, progress, reuse, lo, hi - 0.1 * (hi - lo))
+    two = p["physics_mode"] == "two_phase"
+    progress(hi - 0.08 * (hi - lo), "KPIs")
     res = pp.kpis(p, out=out)
+    case = _case(p)
+    res.update(convergence=checks.convergence(res, p, case), residuals=checks.solver_history(os.path.join(ROOT, "log.solver")) if not two else {},
+               inputs_hash=store.inputs_hash(p), params=p, wall_s=time.time() - t0, nproc=int(p["nproc"]),
+               solver="twoPhaseEulerFoam" if two else "simpleFoam", iterations=int(p["endTime"]) if not two else None)
+    try:
+        res["mesh"] = json.load(open(os.path.join(ROOT, "mesh_meta.json")))
+    except OSError:
+        res["mesh"] = {}
+    if tracer and not two:
+        progress(hi - 0.05 * (hi - lo), "Traçador (θ95)")
+        mx = mixing.run_tracer(p)
+        res.update(theta95_tracer=mx["theta95_tracer"], theta95_tracer_range=mx["theta95_range"], theta95_vol=mx["theta95_vol"],
+                   theta95_vol_range=mx["theta95_vol_range"], mixing=mx)
+    res["run_id"] = store.record("cfd_2p" if two else "cfd", p, res, dict(wall_s=res["wall_s"], mesh=res["mesh"]), label)
+    json.dump(res, open(out, "w"), indent=2, default=str)
+    return res
+
+
+def run_case(p, progress=_noop, reuse=True, out=pp.RESULTS, figures=True, tracer=False, label=""):
+    res = _run(p, progress, reuse, 0.0, 0.9, out, tracer, label)
     if figures:
         progress(0.92, "Figuras e vídeo")
         subprocess.run([sys.executable, "post_process.py", "--figures"], cwd=ROOT, check=True, capture_output=True)
-        subprocess.run(["xvfb-run", "-a", sys.executable, "post_process.py", "--video"], cwd=ROOT,
-                       check=True, capture_output=True)
+        subprocess.run(["xvfb-run", "-a", sys.executable, "post_process.py", "--video"], cwd=ROOT, check=True, capture_output=True)
     progress(1.0, "Concluído")
     return res
 
@@ -77,21 +102,20 @@ def rpm_sweep(p, rpms=SWEEP_RPM, progress=_noop):
     rows, n = [], len(rpms)
     for i, rpm in enumerate(rpms):
         q = dict(p, RPM=float(rpm))
-        _solve(q, lambda f, t, i=i: progress(f, f"{rpm:g} rpm · {t}"), reuse=True, lo=i / n, hi=(i + 0.9) / n)
-        rows.append(pp.kpis(q, out=os.path.join(ROOT, f"results_rpm{int(rpm)}.json")))
+        rows.append(_run(q, lambda f, t, i=i, rpm=rpm: progress(f, f"{rpm:g} rpm · {t}"), True, i / n, (i + 1) / n,
+                         os.path.join(ROOT, f"results_rpm{int(rpm)}.json"), label=f"varredura {rpm:g} rpm"))
     pp.figure_rpm_sweep(rows)
     progress(1.0, "Varredura concluída")
     return rows
 
 
-def fed_batch_compare(p, progress=_noop):
+def fed_batch_compare(p, progress=_noop, tracer=False):
     """Inicio (t0, V0, composicao inicial) vs fim (tf, Vf, composicao final). Malhas distintas (HL muda)."""
     if p["operation_mode"] != "fed_batch":
         raise ValueError("operation_mode deve ser 'fed_batch'")
     out = {}
     for i, which in enumerate(("t0", "tf")):
-        q = cfg.state(p, which)
-        _solve(q, lambda f, t, w=which: progress(f, f"{w} · {t}"), reuse=True, lo=i / 2, hi=(i + 0.9) / 2)
-        out[which] = pp.kpis(q, out=os.path.join(ROOT, f"results_{which}.json"))
+        out[which] = _run(cfg.state(p, which), lambda f, t, w=which: progress(f, f"{w} · {t}"), True, i / 2, (i + 1) / 2,
+                          os.path.join(ROOT, f"results_{which}.json"), tracer, label=f"fed-batch {which}")
     progress(1.0, "Comparação concluída")
     return out

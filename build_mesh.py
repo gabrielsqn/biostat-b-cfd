@@ -101,10 +101,10 @@ def dims(p):
     Dt, HL, Di = p["Dt"], p["HL"], p["Di"]
     h0 = Dt / p["cells_Dt"]
     return dict(R=Dt / 2, h0=h0, zt=HL + 2 * h0,        # zt: topo dos STL (acima da superficie livre)
-                rd=0.375 * Di, td=0.04 * Di,            # disco 0.75*Di, espessura
-                bl=Di / 4, bh=Di / 5, bt=0.04 * Di,     # pa: comprimento radial, altura (corda), espessura
-                rs=0.11 * Di,                           # eixo
-                wb=Dt / 10, tb=Dt * 2 / 130,            # chicana: largura, espessura
+                rd=p["disc_diameter_mm"] * 5e-4, td=p["disc_thickness_mm"] * 1e-3,     # disco: raio, espessura
+                bl=p["blade_length_mm"] * 1e-3, bh=p["blade_height_mm"] * 1e-3, bt=p["blade_thickness_mm"] * 1e-3,
+                rs=p["shaft_diameter_mm"] * 5e-4,       # raio do eixo
+                wb=p["baffle_width_mm"] * 1e-3, tb=p["baffle_thickness_mm"] * 1e-3,    # chicana: largura, espessura
                 sw=0.05 * Dt,                           # secao quadrada do anel aspersor
                 rz=0.6 * Di, hz=0.3 * Di)               # zona MRF: raio, folga axial
 

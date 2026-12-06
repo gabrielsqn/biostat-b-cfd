@@ -34,6 +34,19 @@ DEFAULTS = dict(
     n_baffles=4,               # 0, 3 ou 4 chicanas
     sparger_diameter_mm=32.0,  # anel aspersor (diametro medio) -- so existe no modo two_phase
     sparger_height_mm=20.0,    # cota do topo do anel (patch sparger_inlet) acima do fundo
+    H_vessel_mm=220.0,         # altura geometrica interna do vaso (informativa: limita HL; nao entra na malha)
+    blade_length_mm=13.25,     # comprimento radial da pa (Di/4)
+    blade_height_mm=10.6,      # altura/corda da pa (Di/5)
+    blade_thickness_mm=2.12,   # espessura da pa (0.04 Di)
+    shaft_diameter_mm=11.66,   # diametro do eixo (0.22 Di)
+    disc_diameter_mm=39.75,    # disco do Rushton (0.75 Di)
+    disc_thickness_mm=2.12,
+    baffle_width_mm=13.0,      # largura radial da chicana (Dt/10)
+    baffle_thickness_mm=2.0,   # espessura da chicana
+    prop_source="modelo",      # procedencia das propriedades: "modelo" | "medida" | "assumida"
+    rheology="newtonian",      # "newtonian" | "power_law" | "herschel_bulkley" (viscosidade aparente por Metzner-Otto)
+    K_Pa_sn=0.05, n_flow=0.8, tau0_Pa=0.0,
+    geom_status={},            # {chave: "informada"|"estimada"|"assumida"}: sobrescreve GEOM_STATUS
     # --- fisica -----------------------------------------------------------------------------
     physics_mode="single_phase",   # "single_phase" (simpleFoam) | "two_phase" (twoPhaseEulerFoam, ar-liquido)
     drag_model="SchillerNaumann",  # "SchillerNaumann" | "Tomiyama"  (so two_phase)
@@ -49,7 +62,40 @@ DEFAULTS = dict(
 )
 DEFAULT_PARAMS = DEFAULTS
 GEOM_KEYS = ("Dt", "HL", "Di", "C1", "C2", "cells_Dt", "n_impellers", "impeller_type", "n_blades", "n_baffles",
-             "sparger_diameter_mm", "sparger_height_mm", "sparger_on")   # mudar estes => remalhar
+             "sparger_diameter_mm", "sparger_height_mm", "sparger_on", "blade_length_mm", "blade_height_mm",
+             "blade_thickness_mm", "shaft_diameter_mm", "disc_diameter_mm", "disc_thickness_mm", "baffle_width_mm",
+             "baffle_thickness_mm")   # mudar estes => remalhar
+
+
+# Procedencia de cada dimensao: informada (dado do equipamento/usuario), estimada (derivada/medida de forma indireta),
+# assumida (proporcao tipica da literatura, sem medicao no equipamento). A UI permite reclassificar.
+GEOM_STATUS = dict(Dt="informada", HL="informada", Di="informada", C1="informada", C2="informada", n_impellers="informada",
+                   impeller_type="informada", n_blades="assumida", n_baffles="informada", H_vessel_mm="assumida",
+                   sparger_diameter_mm="estimada", sparger_height_mm="estimada", blade_length_mm="assumida",
+                   blade_height_mm="assumida", blade_thickness_mm="assumida", shaft_diameter_mm="assumida",
+                   disc_diameter_mm="assumida", disc_thickness_mm="assumida", baffle_width_mm="assumida",
+                   baffle_thickness_mm="assumida")
+
+
+def geom_status(p):
+    return {**GEOM_STATUS, **p.get("geom_status", {})}
+
+
+def geom_report(p):
+    """Alturas e volumes SEPARADOS: vaso (geometrico), liquido (geometrico), internos deslocados e volume de trabalho."""
+    Dt, HL, Di = p["Dt"], p["HL"], p["Di"]
+    A = math.pi / 4 * Dt ** 2
+    rs, n = p["shaft_diameter_mm"] * 5e-4, int(p["n_impellers"])
+    zs = impeller_heights(p)
+    shaft = math.pi * rs ** 2 * max(HL - (zs[0] - p["blade_height_mm"] * 5e-4), 0)
+    discs = n * math.pi * (p["disc_diameter_mm"] * 5e-4) ** 2 * p["disc_thickness_mm"] * 1e-3 if p["impeller_type"] == "rushton" else 0.0
+    blades = n * int(p["n_blades"]) * p["blade_length_mm"] * p["blade_height_mm"] * p["blade_thickness_mm"] * 1e-9
+    baffles = int(p["n_baffles"]) * p["baffle_width_mm"] * 1e-3 * p["baffle_thickness_mm"] * 1e-3 * HL
+    internals = shaft + discs + blades + baffles
+    to_L = 1e3
+    return dict(H_vessel_mm=p["H_vessel_mm"], HL_mm=HL * 1e3, V_vessel_L=A * p["H_vessel_mm"] * 1e-3 * to_L,
+                V_liquid_geom_L=A * HL * to_L, V_internals_L=internals * to_L, V_working_L=(A * HL - internals) * to_L,
+                fill_pct=100 * HL / (p["H_vessel_mm"] * 1e-3))
 
 
 def geom_of(p):
@@ -119,10 +165,12 @@ def validate(p):
         erros.append("physics_mode/drag_model/operation_mode/feed_point invalidos")
     if p["physics_mode"] == "two_phase":
         r0, sw, hs = p["sparger_diameter_mm"] * 5e-4, 0.05 * Dt, p["sparger_height_mm"] * 1e-3     # raio medio, secao do anel, cota do topo
-        if not (0.11 * Di + 2e-3 < r0 - sw / 2 and r0 + sw / 2 < 0.6 * Di and sw < hs < C1 - 0.3 * Di):
+        if not (p["shaft_diameter_mm"] * 5e-4 + 2e-3 < r0 - sw / 2 and r0 + sw / 2 < 0.6 * Di and sw < hs < C1 - 0.3 * Di):
             erros.append("aspersor: anel deve ficar fora do eixo, dentro de 0.6*Di e abaixo da zona MRF da turbina inferior")
     if p["operation_mode"] == "fed_batch" and not 0 < p["V0_L"] <= p["Vf_L"]:
         erros.append("fed-batch: 0 < V0 <= Vf")
+    if HL > 0.85 * p["H_vessel_mm"] * 1e-3:
+        erros.append("HL > 85 % da altura do vaso (H_vessel): sem espaco livre (headspace) para degaseificacao")
     if min(p["RPM"], p["endTime"], p["nproc"]) <= 0 or p["vvm"] < 0:
         erros.append("RPM, endTime e nproc devem ser positivos e vvm >= 0")
     try:

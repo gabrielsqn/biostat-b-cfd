@@ -89,8 +89,12 @@ def torque(internal, patch, p):
     dU = internal.cell_data["U"][ids] - Uw
     dUt = dU - np.einsum("ij,ij->i", dU, n)[:, None] * n
     Fv = d["rho"] * (d["nu"] + patch.cell_data["nut"])[:, None] * dUt / dist[:, None] * A[:, None]
-    mz = lambda F: float(np.sum(f[:, 0] * F[:, 1] - f[:, 1] * F[:, 0]))
-    return mz(Fp), mz(Fv)
+    mzf = lambda F: f[:, 0] * F[:, 1] - f[:, 1] * F[:, 0]                 # torque por face
+    mp, mv = mzf(Fp), mzf(Fv)
+    C = np.array(cfg.impeller_heights(p))
+    own = np.abs(f[:, 2:3] - C[None, :]).argmin(axis=1)                   # face -> impelidor mais proximo em z (eixo incluso)
+    split = [(float(mp[own == k].sum()), float(mv[own == k].sum())) for k in range(len(C))]
+    return float(mp.sum()), float(mv.sum()), split
 
 
 def wpercentile(x, w, q):
@@ -116,6 +120,41 @@ def bioprocess(p, d, eps, vol, P_V, P_m):
                 eps_p90=e90, dmax_discharge_mm=float(dmax(e90)) * 1e3, d32_discharge_mm=0.6 * float(dmax(e90)) * 1e3,
                 dmax_mean_mm=float((dmax(eps) * vol).sum() / V) * 1e3, d32_mean_mm=0.6 * float((dmax(eps) * vol).sum() / V) * 1e3,
                 vs=vs, kLa_h=float(kla), kLa_regime="coalescente" if coal else "nao-coalescente")
+
+
+def flow_stats(internal, p, d, vol, eps):
+    """Distribuicao de velocidade (modulo e componentes cilindricas), zonas de baixa circulacao e percentis de gamma = sqrt(eps/nu)."""
+    U = internal.cell_data["U"]
+    c = internal.cell_centers().points
+    r = np.maximum(np.hypot(c[:, 0], c[:, 1]), 1e-9)
+    er = np.c_[c[:, 0] / r, c[:, 1] / r]
+    Ur, Ut = U[:, 0] * er[:, 0] + U[:, 1] * er[:, 1], -U[:, 0] * er[:, 1] + U[:, 1] * er[:, 0]
+    mag, V, vt = np.linalg.norm(U, axis=1), vol.sum(), d["v_tip"]
+    avg = lambda x: float((x * vol).sum() / V)
+    im = int(mag.argmax())
+    g = np.sqrt(np.maximum(eps, 0) / d["nu"])
+    return dict(U_mean=avg(mag), Ur_abs_mean=avg(np.abs(Ur)), Ut_abs_mean=avg(np.abs(Ut)), Uz_abs_mean=avg(np.abs(U[:, 2])),
+                frac_U_lt_5pct_vtip=float(vol[mag < 0.05 * vt].sum() / V), frac_U_lt_10pct_vtip=float(vol[mag < 0.10 * vt].sum() / V),
+                U_max_loc_r_mm=float(r[im] * 1e3), U_max_loc_z_mm=float(c[im, 2] * 1e3),
+                gamma_p50=wpercentile(g, vol, 50), gamma_p90=wpercentile(g, vol, 90), gamma_p99=wpercentile(g, vol, 99),
+                eta_K_p99_um=float((d["nu"] ** 3 / max(wpercentile(eps, vol, 99), 1e-9)) ** 0.25 * 1e6),
+                frac_vol_eps_gt_10x_mean=float(vol[eps > 10 * avg(eps)].sum() / V))
+
+
+def circulation(internal, p, d, nphi=72, nz=15):
+    """Numero de bombeamento (fluxo radial) por impelidor: Q = integral de U_r em r = 1.05 Di/2, |z - zc| <= 0.5 Di/2... (cilindro de amostragem)."""
+    out = []
+    r0, h = 1.05 * p["Di"] / 2, 0.5 * p["Di"] / 2 * 1.0
+    for zc in cfg.impeller_heights(p):
+        phi = np.linspace(0, 2 * math.pi, nphi, endpoint=False) + math.pi / nphi
+        zz = np.linspace(zc - h, zc + h, nz)
+        P_, Z_ = np.meshgrid(phi, zz)
+        pts = np.c_[r0 * np.cos(P_).ravel(), r0 * np.sin(P_).ravel(), Z_.ravel()]
+        U = internal.cell_data["U"][internal.find_closest_cell(pts)]
+        ur = U[:, 0] * np.cos(P_).ravel() + U[:, 1] * np.sin(P_).ravel()
+        Q = float(ur.mean() * 2 * math.pi * r0 * 2 * h)
+        out.append(Q / (d["N"] * p["Di"] ** 3))
+    return dict(Nq_per_impeller=out, Nq_mean=float(np.mean(out)))
 
 
 def D_O2(T_C, mu_cP):
@@ -151,7 +190,7 @@ def kpis(p, time=None, out=RESULTS):
     internal, patches = load_case(time, cfg.CASE2P if two else ROOT)
     if two:
         liquid_view(internal, patches, d["rho"])
-    Mp, Mv = torque(internal, patches["impellers"], p)                    # pressao + cisalhamento viscoso
+    Mp, Mv, split = torque(internal, patches["impellers"], p)             # pressao + cisalhamento viscoso
     Mz = Mp + Mv
     P = abs(Mz) * d["omega"]
     vol = internal.compute_cell_sizes(length=False, area=False, volume=True).cell_data["Volume"]
@@ -168,6 +207,14 @@ def kpis(p, time=None, out=RESULTS):
                physics_mode=p["physics_mode"], operation_mode=p["operation_mode"], n_impellers=int(p["n_impellers"]),
                impeller_type=p["impeller_type"], HL=p["HL"], T_C=p["T_C"], RPM=p["RPM"], vvm=p["vvm"])
     res.update(bioprocess(p, d, eps, vol, P / V, P / (d["rho"] * V)))
+    res.update(flow_stats(internal, p, d, vol, eps), per_impeller=[
+        dict(z_mm=c * 1e3, Mz=a + b, P=abs(a + b) * d["omega"], Np=abs(a + b) * d["omega"] / (d["rho"] * d["N"] ** 3 * p["Di"] ** 5))
+        for c, (a, b) in zip(cfg.impeller_heights(p), split)])
+    gr = cfg.geom_report(p)
+    res.update(V_mesh_L=V * 1e3, V_working_L=gr["V_working_L"], V_liquid_geom_L=gr["V_liquid_geom_L"], HL_mm=p["HL"] * 1e3,
+               geom_status=cfg.geom_status(p), eps_over_PVrho=res["eps_avg"] / res["P_m"],
+               circ=circulation(internal, p, d))
+    res["Nq"] = res["circ"]["Nq_mean"]
     if two:                                                               # Higbie local substitui Van't Riet como kLa principal
         gm, _ = gas_metrics(internal, p, d, eps, vol, json.load(open(os.path.join(cfg.CASE2P, "meta.json")))["d32_mm"] * 1e-3)
         res.update(gm, kLa_vantriet_h=res["kLa_h"], kLa_h=gm["kLa_higbie_h"], kLa_regime="Higbie (Euler-Euler)",
@@ -187,8 +234,32 @@ def plane_fields(internal, p, nx=520, nz=600, extra=()):
     ok = s["vtkValidPointMask"].reshape(nz, nx).astype(bool)
     U = s["U"].reshape(nz, nx, 3)
     f = lambda a: np.where(ok, a, np.nan)
-    return dict(x=np.linspace(-R, R, nx), z=np.linspace(0, HL, nz), ux=f(U[..., 0]), uz=f(U[..., 2]),
+    return dict(x=np.linspace(-R, R, nx), z=np.linspace(0, HL, nz), ux=f(U[..., 0]), uy=f(U[..., 1]), uz=f(U[..., 2]),
                 eps=f(s["epsilon"].reshape(nz, nx)), mask=ok, **{k: f(s[k].reshape(nz, nx)) for k in extra})
+
+
+def fields_payload(internal, p, nx=140):
+    """Campos no plano meridional y = 0 para a UI: nome -> (rotulo, unidade, origem, matriz [z][x], NaN = solido)."""
+    d = cfg.derived(p)
+    extra = [k for k in ("k", "nut", "alpha.air") if k in internal.cell_data or k in internal.point_data]
+    if "alpha.air" in extra:
+        vol = internal.compute_cell_sizes(length=False, area=False, volume=True).cell_data["Volume"]
+        d32 = json.load(open(os.path.join(cfg.CASE2P, "meta.json")))["d32_mm"] * 1e-3
+        internal.cell_data["kLa"] = gas_metrics(internal, p, d, internal.cell_data["epsilon"], vol, d32)[1]
+        extra.append("kLa")
+    nz = max(int(nx * p["HL"] / p["Dt"]), 24)
+    f = plane_fields(internal, p, nx, nz, tuple(extra))
+    mag = np.sqrt(f["ux"] ** 2 + f["uy"] ** 2 + f["uz"] ** 2)
+    out = {"U": ("|U|", "m/s", "cfd", mag), "Ur": ("U radial", "m/s", "cfd", f["ux"]), "Ut": ("U tangencial", "m/s", "cfd", f["uy"]),
+           "Uz": ("U axial", "m/s", "cfd", f["uz"]), "eps": ("ε (k-ε)", "m²/s³", "cfd", f["eps"]),
+           "gamma": ("√(ε/ν)", "1/s", "derivado", np.sqrt(np.maximum(f["eps"], 0) / d["nu"]))}
+    for k, lab, u, o in (("k", "k turbulenta", "m²/s²", "cfd"), ("nut", "ν_t", "m²/s", "cfd"), ("alpha.air", "α_g", "–", "cfd"),
+                         ("kLa", "kLa local (Higbie)", "1/h", "derivado")):
+        if k in f:
+            out[k] = (lab, u, o, f[k])
+    num = lambda a: [[None if not np.isfinite(v) else float(f"{v:.4g}") for v in row] for row in a]
+    return dict(x_mm=(f["x"] * 1e3).round(2).tolist(), z_mm=(f["z"] * 1e3).round(2).tolist(), plane="y = 0 (meridional, entre chicanas)",
+                fields={k: dict(label=l, unit=u, origin=o, data=num(a)) for k, (l, u, o, a) in out.items()})
 
 
 def render_video(internal, patches, p, out=VIDEO, frames=120, fps=20, size=(960, 960)):
