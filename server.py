@@ -228,6 +228,9 @@ def jobs_start(body: dict = Body(...)):
         raise HTTPException(422, "; ".join(errs))
     if kind == "compare" and p["operation_mode"] != "fed_batch":
         raise HTTPException(422, "comparação exige operation_mode = fed_batch")
+    pre = cfg.of_preflight()
+    if pre:
+        raise HTTPException(422, pre)
     if not LOCK.acquire(blocking=False):
         raise HTTPException(409, "há uma simulação em andamento (o OpenFOAM usa um único diretório de caso)")
     return _job(kind, p, body.get("options", {}))

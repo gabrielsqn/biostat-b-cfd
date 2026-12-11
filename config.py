@@ -210,8 +210,24 @@ def set_line(relpath, key, value):
     open(path, "w").write(new)
 
 
+def of_preflight():
+    """None se o OpenFOAM pode rodar aqui; senao, mensagem que NOMEIA o que falta (em vez de um 'WinError 2' opaco)."""
+    import shutil
+    if os.name == "nt" or shutil.which("bash") is None:
+        return ("O motor CFD precisa de Linux: o OpenFOAM v1912 e o interpretador 'bash' não existem no Windows. "
+                "Rode o servidor no WSL2 ou em um Codespace (Linux) com o OpenFOAM instalado; as demais seções funcionam sem ele.")
+    miss = [x for x in ("blockMesh", "snappyHexMesh", "simpleFoam") if shutil.which(x) is None] if not os.path.exists(OF_BASHRC) else []
+    if miss:
+        return (f"OpenFOAM não encontrado: executável(is) {', '.join(miss)} fora do PATH e {OF_BASHRC} inexistente. "
+                "Instale o OpenFOAM v1912 (ex.: sudo apt-get install openfoam) ou defina OF_BASHRC.")
+    return None
+
+
 def popen_of(cmd, logname, case=ROOT):
     """Executa 'cmd' com o ambiente OpenFOAM carregado em 'case'; stdout/stderr -> case/logname."""
+    msg = of_preflight()
+    if msg:
+        raise RuntimeError(msg)
     log = open(os.path.join(case, logname), "w")
     return subprocess.Popen(["bash", "-c", f"source {OF_BASHRC} >/dev/null 2>&1; {cmd}"],
                             cwd=case, stdout=log, stderr=subprocess.STDOUT)

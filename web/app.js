@@ -306,7 +306,7 @@ VIEWS.medium = () => {
     ${panel("Operação", `<div class="form">${field("RPM", "Agitação", { unit: "rpm", step: 50, min: 50 })}${field("vvm", "Aeração", { unit: "vvm", step: .1, min: 0 })}</div>`)}
     ${panelFlush("Propriedades usadas", `<div id="props"></div>`, "")}
   </div></div></div>`;
-  $$("[data-preset]").forEach(b => b.onclick = () => { Object.assign(S.p, S.meta.presets[b.dataset.preset]); if (S.p.operation_mode === "batch") S.p.HL = S.p.V0_L * 1e-3 / (Math.PI / 4 * S.p.Dt ** 2); save(); VIEWS.medium(); renderTop(); });
+  $$("[data-preset]").forEach(b => b.onclick = () => { if (!confirm(`O preset "${b.dataset.preset.split(" (")[0]}" substitui regime, meio, composição e volumes atuais. Continuar?`)) return; Object.assign(S.p, S.meta.presets[b.dataset.preset]); if (S.p.operation_mode === "batch") S.p.HL = S.p.V0_L * 1e-3 / (Math.PI / 4 * S.p.Dt ** 2); save(); VIEWS.medium(); renderTop(); });
   updateMedium();
 };
 async function updateMedium(rerender) {

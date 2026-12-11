@@ -154,3 +154,15 @@ def test_api_volume_endpoint():
     assert j["V_working_L"] == pytest.approx(1.2, rel=1e-6) and j["V_capacity_L"] > j["V_working_L"] and j["V_headspace_L"] > 0
     assert c.post("/api/volume", json=dict(params=dict(cfg.DEFAULTS), V_working_L=999)).status_code == 422
     assert c.post("/api/volume", json=dict(params=dict(cfg.DEFAULTS), V_working_L="x")).status_code == 422
+
+
+def test_of_preflight_names_what_is_missing(monkeypatch):
+    import shutil
+    monkeypatch.setattr(shutil, "which", lambda x: None)
+    assert "bash" in cfg.of_preflight() and "WSL2" in cfg.of_preflight()
+    monkeypatch.setattr(shutil, "which", lambda x: "/bin/bash" if x == "bash" else None)
+    monkeypatch.setattr(cfg, "OF_BASHRC", "/inexistente/bashrc")
+    msg = cfg.of_preflight()
+    assert "blockMesh" in msg and "/inexistente/bashrc" in msg
+    with pytest.raises(RuntimeError, match="blockMesh"):
+        cfg.popen_of("true", "log.x")

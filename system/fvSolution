@@ -43,7 +43,7 @@ SIMPLE
 {
     momentumPredictor       no;
     nNonOrthogonalCorrectors 1;
-    consistent              yes;
+    consistent              no;
 
     // sistema fechado: pressao de referencia
     pRefCell                0;
@@ -60,7 +60,8 @@ SIMPLE
 // SIMPLEC: p sem sub-relaxacao; equacoes a 0.8
 relaxationFactors
 {
-    equations { U 0.8; k 0.8; epsilon 0.8; }
+    fields { p 0.3; }
+    equations { U 0.7; k 0.7; epsilon 0.7; }
 }
 
 // ************************************************************************* //
